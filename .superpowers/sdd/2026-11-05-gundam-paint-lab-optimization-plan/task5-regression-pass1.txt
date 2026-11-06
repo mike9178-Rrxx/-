@@ -1,0 +1,16 @@
+ProjectPersistence unit: typed-array round-trip, version/source/base64/size validation, empty normalization PASS
+ColorRangeRecolor unit: Color Range Selection, Restrict To Region, luminance-preserving transfer PASS
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+false !== true
+
+    at D:\11\work\图画\tests\regression.cjs:123:14
+    at runNextTicks (node:internal/process/task_queues:65:5)
+    at process.processImmediate (node:internal/timers:472:9) {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: 'strictEqual',
+  diff: 'simple'
+}

@@ -1,0 +1,1 @@
+UI smoke: rail tool, outline-before-color, explicit preview, apply, undo, region-first restriction, export, reset, clear region PASS

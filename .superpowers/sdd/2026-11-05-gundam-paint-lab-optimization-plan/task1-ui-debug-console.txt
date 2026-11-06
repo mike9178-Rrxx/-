@@ -1,0 +1,11 @@
+node:internal/process/promises:394
+    triggerUncaughtException(err, true /* fromPromise */);
+    ^
+
+page.waitForFunction: Timeout 30000ms exceeded.
+    at D:\11\work\图画\tests\ui-smoke.cjs:176:14 {
+  log: [],
+  name: 'TimeoutError'
+}
+
+Node.js v24.14.0

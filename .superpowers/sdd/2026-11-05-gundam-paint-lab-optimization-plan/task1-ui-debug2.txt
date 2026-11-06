@@ -1,0 +1,19 @@
+recovery before click {
+  draft: true,
+  format: 'gundam-paint-project',
+  source: true,
+  W: 0,
+  img: null
+}
+recovery clicked { W: 840, processing: true, restore: true, painted: 0 }
+node:internal/process/promises:394
+    triggerUncaughtException(err, true /* fromPromise */);
+    ^
+
+page.waitForFunction: Timeout 30000ms exceeded.
+    at D:\11\work\图画\tests\ui-smoke.cjs:181:14 {
+  log: [],
+  name: 'TimeoutError'
+}
+
+Node.js v24.14.0

@@ -1,0 +1,16 @@
+node:internal/process/promises:394
+    triggerUncaughtException(err, true /* fromPromise */);
+    ^
+
+page.waitForSelector: Timeout 5000ms exceeded.
+Call log:
+  - waiting for locator('#recoveryNotice:not([hidden])') to be visible
+
+    at D:\11\work\图画\tests\ui-smoke.cjs:173:14 {
+  log: [
+    "  - waiting for locator('#recoveryNotice:not([hidden])') to be visible"
+  ],
+  name: 'TimeoutError'
+}
+
+Node.js v24.14.0

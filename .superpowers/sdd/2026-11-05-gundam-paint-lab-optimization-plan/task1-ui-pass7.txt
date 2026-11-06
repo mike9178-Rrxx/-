@@ -1,0 +1,9 @@
+recovery before click {
+  draft: true,
+  format: 'gundam-paint-project',
+  source: true,
+  W: 0,
+  img: null
+}
+recovery clicked { W: 1000, processing: true, restore: true, painted: 0 }
+UI smoke: rail tool, outline-before-color, explicit preview, apply, undo, region-first restriction, export, reset, clear region PASS

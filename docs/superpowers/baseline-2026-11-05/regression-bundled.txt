@@ -1,0 +1,4 @@
+ColorRangeRecolor unit: Color Range Selection, Restrict To Region, luminance-preserving transfer PASS
+http: sample, segmentation repeatability, fill, undo/redo, keyboard, queued pipeline, image replacement, 3D manual rectangle, PNG export PASS
+file: sample, segmentation repeatability, fill, undo/redo, keyboard, queued pipeline, image replacement, 3D manual rectangle, PNG export PASS
+fallback: sample, segmentation repeatability, fill, undo/redo, keyboard, queued pipeline, image replacement, 3D manual rectangle, PNG export PASS
