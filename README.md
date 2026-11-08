@@ -9,10 +9,6 @@
 
 全程在浏览器本地运行，图片不会上传到任何服务器。
 
-![3D 立体改色实测（保留原图光影与面板线）](screenshot-3d.png)
-
-![界面预览](screenshot.png)
-
 ## 快速开始
 
 1. 用 Chrome / Edge 双击打开 `index.html`
@@ -57,8 +53,6 @@
 
 ### 使用流程
 
-![先取色生成颜色范围线框，不立即改色](screenshot-recolor.png)
-
 1. 左侧工具栏点 **选择性改色**（快捷键 `R`）
 2. 需要只改局部时，先点工具条里的 **矩形区域** 或 **套索区域**，在画面上拖出范围；画好后会自动勾选「限定在当前选区」
 3. 点 **取色** 或直接在画面上点目标颜色（例如蓝色装甲）；出现细白 **颜色范围线框**，此时不会改色
@@ -66,8 +60,6 @@
 5. 调整 **覆盖力度 Coverage**：把边缘反光、小面积高光和中低饱和的同色像素更完整地纳入改色；默认 70
 6. 在右侧「颜色」选择替换色；点 **预览** 查看 Selective Color Transfer 结果（预览不会写入底图）
 7. 确认光影和高光正常后点 **应用改色**；不满意可用 `Ctrl+Z` 撤销，或点 **重置改色** 恢复整层
-
-![选择替换色后预览：蓝色装甲 → 红色，线框仍标出将被修改的范围](screenshot-recolor-preview.png)
 
 ### 这套功能的命名与边界
 
@@ -155,8 +147,6 @@
 ## 画线（3D 手动分区的主操作）
 
 3D 图默认进入手动分区，**画线就是分区本身**；自动分区漏线时也可以用它补边框。
-
-![画线工具](screenshot-pen.png)
 
 1. 点工具栏的「画线」（快捷键 `P`），画布上方会出现工具条
 2. 选「直线」或「曲线」，也可以从「形状」下拉里选：
@@ -330,11 +320,6 @@ css/style.css     样式
 js/vision.js      线条识别 / 背景保护 / 区域分割 / 图层绘制
 js/color-range-recolor.js  ColorRangeRecolor：Color Range Selection + Selective Color Transfer
 js/app.js         交互、填色、画线、选择性改色、光影计算、历史记录、导出
-screenshot.png    界面预览
-screenshot-pen.png 画线工具
-screenshot-3d.png  3D 立体改色实测
-screenshot-recolor.png 选择性改色：取色后生成颜色范围线框
-screenshot-recolor-preview.png 选择性改色：选择替换色后的预览
 ```
 
 `index.html?demo=1` 会自动载入示例线稿。

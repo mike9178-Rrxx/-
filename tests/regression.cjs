@@ -1,4 +1,5 @@
 const { chromium } = require('playwright');
+const { makeRecolorFixture, name: recolorFixtureName } = require('./recolor-fixture.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -176,8 +177,8 @@ const server = http.createServer((req,res) => {
       assert.ok(stressEnd.bytes <= Math.max(stressStart * 1.5, 1));
 
       if (mode==='http') {
-        await page.setInputFiles('#fileInput', path.join(root,'tests','fixture-gundam.png'));
-        await page.waitForFunction(()=>__paint.state.name==='fixture-gundam.png' && __paint.state.labels && !__paint.state.processing);
+        await page.setInputFiles('#fileInput', await makeRecolorFixture(page));
+        await page.waitForFunction(fixtureName=>__paint.state.name===fixtureName && __paint.state.labels && !__paint.state.processing, recolorFixtureName);
         const probe=await page.evaluate(()=>{
           const s=__paint.state,d=s.srcData.data;
           for(let y=40;y<s.H-40;y+=4) for(let x=40;x<s.W-40;x+=4){

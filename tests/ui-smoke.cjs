@@ -1,4 +1,5 @@
 const { chromium } = require('playwright');
+const { makeRecolorFixture, name: recolorFixtureName } = require('./recolor-fixture.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,8 +12,8 @@ const root = path.resolve(__dirname, '..');
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(pathToFileURL(path.join(root, 'index.html')).href);
-  await page.setInputFiles('#fileInput', path.join(root, 'tests', 'fixture-gundam.png'));
-  await page.waitForFunction(() => __paint.state.name === 'fixture-gundam.png' && __paint.state.labels && !__paint.state.processing);
+  await page.setInputFiles('#fileInput', await makeRecolorFixture(page));
+  await page.waitForFunction(fixtureName => __paint.state.name === fixtureName && __paint.state.labels && !__paint.state.processing, recolorFixtureName);
   const probe = await page.evaluate(() => {
     const s = __paint.state, d = s.srcData.data;
     for (let y = 60; y < s.H - 60; y += 3) for (let x = 60; x < s.W - 60; x += 3) {

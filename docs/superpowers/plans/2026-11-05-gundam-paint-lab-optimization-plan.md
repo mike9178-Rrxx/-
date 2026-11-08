@@ -53,7 +53,7 @@
 - Test: `tests/ui-smoke.cjs`
 
 **Interfaces:**
-- Consumes: 当前项目、现有测试脚本和 `tests/fixture-gundam.png`
+- Consumes: 当前项目、现有测试脚本和 `tests/recolor-fixture.cjs`
 - Produces: 一份可复现的基线测试结果和后续任务必须保持的入口
 
 - [ ] **Step 1: Run the current regression suite**
