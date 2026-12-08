@@ -1,0 +1,5 @@
+node_modules/
+/.desktop-tools/
+/desktop-dist/
+/src-tauri/target/
+/src-tauri/gen/schemas/

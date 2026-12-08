@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-editor",
+  "description": "本机主窗口可操作用户选择的文件，并接收关闭请求。",
+  "windows": ["main"],
+  "permissions": [
+    "editor-files-and-close",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

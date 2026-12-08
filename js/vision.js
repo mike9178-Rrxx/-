@@ -434,10 +434,11 @@
           d[k + 3] = alpha;
         }
       }
-      return;
+      return true;
     }
 
     const shaded = !!opts.shaded;
+    let hasPaint = false;
     const gray = opts.gray;
     const mean = opts.regionMean;
     const strength = clamp(opts.strength == null ? 0.75 : opts.strength, 0, 1.5);
@@ -455,6 +456,7 @@
     for (let p = 0, k = 0; p < N; p++, k += 4) {
       const c = colors[p];
       if (c === 0 || labels[p] === 0) continue;
+      hasPaint = true;
 
       let r = (c >> 16) & 255;
       let g = (c >> 8) & 255;
@@ -495,7 +497,7 @@
     }
 
     expand = expand | 0;
-    if (expand <= 0) return;
+    if (expand <= 0 || !hasPaint) return hasPaint;
 
     if (!bleedScratch || bleedScratch.length !== N) bleedScratch = new Uint8Array(N);
     const lv = bleedScratch;
@@ -547,6 +549,7 @@
       }
       if (!changed) break;
     }
+    return hasPaint;
   }
 
   /* ---------------- 区域轮廓（悬停高亮用） ---------------- */
@@ -586,6 +589,19 @@
     return img;
   }
 
+  function measureSegmentation(labels, mask, W, H, regionCount) {
+    const counts = new Uint32Array((regionCount | 0) + 1);
+    let backgroundPixels = 0;
+    for (let p = 0; p < W * H; p++) {
+      const id = labels[p] | 0;
+      if (!id || (mask && mask[p])) backgroundPixels++;
+      else if (id < counts.length) counts[id]++;
+    }
+    let nonEmptyRegions = 0;
+    for (let id = 1; id < counts.length; id++) if (counts[id]) nonEmptyRegions++;
+    return { regionCount: regionCount | 0, nonEmptyRegions: nonEmptyRegions, backgroundPixels: backgroundPixels, regionSizes: counts };
+  }
+
   /* ---------------- 工具 ---------------- */
   function hslToRgb(h, s, l) {
     const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
@@ -616,6 +632,7 @@
     paintFills: paintFills,
     shadeColor: shadeColor,
     boundary: boundary,
-    buildLineImage: buildLineImage
+    buildLineImage: buildLineImage,
+    measureSegmentation: measureSegmentation
   };
 })(typeof window !== 'undefined' ? window : self);

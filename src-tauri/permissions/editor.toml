@@ -1,0 +1,12 @@
+[[permission]]
+identifier = "editor-files-and-close"
+description = "Access dialog-selected files and coordinate the editor's close prompt."
+commands.allow = [
+    "pick_file",
+    "choose_save_file",
+    "read_file",
+    "write_file",
+    "release_file",
+    "close_guard_ready",
+    "finish_close",
+]
