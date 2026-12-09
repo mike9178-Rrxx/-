@@ -5,11 +5,17 @@ const PaintReferenceSheet = (() => {
   const id = name => document.getElementById(name);
   const colorPattern = /^#?[0-9a-f]{6}$/i;
   const hex = value => value && '#' + value.replace(/^#/,'').toUpperCase();
+  function automaticCode(row) {
+    const paint = PaintLibrary.forColor(row.paintCode, row.hex);
+    return paint ? PaintLibrary.label(paint) : '';
+  }
+
   function validate(lists) {
     const validText = s => typeof s === 'string' && s.length <= 128;
     if (!Array.isArray(lists) || lists.length > 128 || lists.some(list =>
       !list || !validText(list.key) || !Array.isArray(list.rows) || list.rows.length > 128 ||
       list.rows.some(r => !r || !['part','name','hex','code'].every(k => validText(r[k])) ||
+        ['paintCode','partId'].some(k => r[k] != null && !validText(r[k])) ||
         (r.hex !== '' && !colorPattern.test(r.hex))))) throw Error('工程的配色清单无效');
   }
   function button(text, click) {
@@ -57,7 +63,8 @@ const PaintReferenceSheet = (() => {
         blocks.push({swatch:r.hex || null,y});
         y = text(r.part || '未指定部位',x,y,available,44,true,'#233237');
         y = text([r.name,hex(r.hex)].filter(Boolean).join('  ') || '颜色未配对',x,y,available,40,false,'#303c3e');
-        if (r.code) y = text(r.code,x,y,available,40,false,'#374346');
+        const code = r.code || automaticCode(r);
+        if (code) y = text(code,x,y,available,40,false,'#374346');
         y += 20;
         blocks.push({rule:y}); y += 20;
       }
@@ -83,7 +90,7 @@ const PaintReferenceSheet = (() => {
       }
     }
   }
-  function bind({state,render,write,changed,toast}) {
+  function bind({state,render,write,changed,trialPaint,toast}) {
     const dialog=id('referenceSheetDialog'),dual=id('referenceDouble'),save=id('saveReferencePNG');
     const canvas=id('referenceCanvas'),status=id('referenceStatus');
     let generation=0, cache, lists, choices, selected, ready=false, writing=false, frame=0;
@@ -91,10 +98,30 @@ const PaintReferenceSheet = (() => {
     const lookup=key=>choices.find(s=>s.key===key);
     const storageKey=key=>key==='current' && state.currentVariantId ? 'working/'+state.currentVariantId : key;
     const freshRow=part=>({part,name:'',hex:'',code:''});
+    function paintByPart(key) {
+      const byPart = new Map();
+      function remember(record) {
+        if (!Array.isArray(record?.partIds)) return;
+        const paint = PaintLibrary.forColor(record.code, record.hex);
+        for (const partId of record.partIds) byPart.set(partId, paint);
+      }
+      if (key === 'current' || key === 'trial')
+        for (const entry of state.history) remember(entry.value?.libraryPartPaint);
+      if (key === 'trial') remember(trialPaint());
+      return byPart;
+    }
     function rows(key) {
       if(!lists.has(key)){
         const stored=state.referenceSheets?.find(s=>s.key===storageKey(key));
-        lists.set(key,stored ? stored.rows.map(r=>({...r})) : state.photoParts.map(p=>freshRow(p.name)));
+        const paints=paintByPart(key);
+        const parts=new Map(state.photoParts.map(part=>[part.id,part]));
+        const source=stored?.rows || state.photoParts.map(p=>({...freshRow(p.name),partId:p.id}));
+        lists.set(key,source.map(row=>{
+          const part=parts.get(row.partId);
+          if(!part || !paints.has(part.id)) return {...row};
+          const paint=paints.get(part.id);
+          return {...freshRow(part.name),partId:part.id,...(paint ? {name:paint.name,hex:paint.hex,paintCode:paint.code} : {})};
+        }));
       }
       return lists.get(key);
     }
@@ -121,7 +148,13 @@ const PaintReferenceSheet = (() => {
       function input(key,title,max=128){
         const n=document.createElement('input');n.maxLength=max;n.value=row[key];n.dataset.field=key;
         label(box,title,n);fields[key]=n;
-        n.addEventListener('input',()=>{row[key]=n.value.trim();queueRedraw();});
+        n.addEventListener('input',()=>{
+          row[key]=n.value.trim();
+          delete row.partId;
+          if(key==='hex') delete row.paintCode;
+          updateCodeHint();
+          queueRedraw();
+        });
       }
       input('part','部位');fields.part.setAttribute('list','referencePartNames');
       const palette=document.createElement('select');
@@ -132,9 +165,22 @@ const PaintReferenceSheet = (() => {
       label(box,'工程色',palette);
       palette.addEventListener('change',()=>{
         const swatch=palette.value!=='' && state.projectSwatches[Number(palette.value)];
-        if(swatch){fields.name.value=row.name=swatch.name;fields.hex.value=row.hex=swatch.hex;queueRedraw();}
+        if(swatch) setRowColor(swatch.name,swatch.hex,swatch.paintCode);
       });
+      function updateCodeHint(){fields.code.placeholder=automaticCode(row);}
+      function setRowColor(name,hexValue,code){
+        delete row.partId;
+        const paint=PaintLibrary.forColor(code,hexValue);
+        row.paintCode=paint?.code || '';
+        fields.name.value=row.name=name;
+        fields.hex.value=row.hex=hexValue;
+        updateCodeHint();
+        queueRedraw();
+      }
       input('name','颜色名');input('hex','色值',7);input('code','品牌／漆号');
+      updateCodeHint();
+      const activePaint=PaintLibrary.forColor(state.paintLibraryCode,state.color);
+      if(activePaint)box.append(button('用当前库漆',()=>setRowColor(activePaint.name,activePaint.hex,activePaint.code)));
       box.append(button('移除',()=>{const list=rows(key);list.splice(list.indexOf(row),1);buildRows();redraw();}));
     }
     function buildRows() {

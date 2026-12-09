@@ -1525,3 +1525,25 @@ body.panel-collapsed .paint-buttons { min-width:225px; }
 #paintLightAnchorTools button:disabled { opacity:.55; cursor:default; }
 #paintLightAnchorHint { color:var(--muted); font-size:12px; line-height:1.45; }
 #paintLightAnchorHint:empty { display:none; }
+
+/* Offline brand paint choices in the existing mixer panel. */
+#toolPanel .paint-library label { display: block; color: #49423d; font-size: .78rem; }
+#toolPanel .paint-library input,
+#toolPanel .paint-library select { width: 100%; min-width: 0; margin-top: .22rem; }
+.paint-library-filters { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: .5rem; margin-top: .45rem; }
+.paint-library-list { display: grid; gap: .2rem; max-height: 14rem; overflow: auto; }
+.paint-library-selected { display: block; margin-top: .28rem; overflow-wrap: anywhere; font-size: .74rem; color: #4b3930; }
+.paint-library-nearest { margin: .38rem 0 .52rem; }
+.paint-library-nearest h3 { margin: 0 0 .22rem; color: #5b4a3f; font-size: .75rem; font-weight: 600; }
+#toolPanel .paint-library-selected[hidden],
+#toolPanel .paint-library-nearest[hidden] { display: none; }
+.paint-library-choice {
+  display: grid; grid-template-columns: .9rem minmax(0, 1fr) auto; align-items: center; gap: .45rem;
+  width: 100%; border: 1px solid transparent; border-radius: 5px; padding: .24rem .32rem;
+  color: #302722; background: transparent; font: inherit; font-size: .78rem; text-align: left; cursor: pointer;
+}
+.paint-library-choice:hover,
+.paint-library-choice:focus-visible { background: #f3e9dc; border-color: #a07860; }
+.paint-library-choice:focus-visible { outline: 2px solid #925c41; outline-offset: -2px; }
+.paint-library-chip { width: .86rem; height: .86rem; border: 1px solid #80766b; border-radius: 3px; }
+.paint-library-detail { white-space: nowrap; color: #61534c; font-size: .7rem; }

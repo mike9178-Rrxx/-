@@ -21,6 +21,8 @@ const files = [
   'js/segment-worker.js',
   'js/paint-assists.js',
   'js/variant-detail.js',
+  'js/paint-library.js',
+  'js/paint-match.js',
   'js/paint-reference-sheet.js',
   'js/photo-hd-export.js',
   'js/project-persistence.js',

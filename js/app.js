@@ -857,6 +857,7 @@
       lineWidth: S.lineWidth,
       penColor: S.penColor,
       color: S.color,
+      ...(S.paintLibraryCode ? { paintLibraryCode: S.paintLibraryCode } : {}),
       colorAlpha: S.colorAlpha,
       transparent: S.transparent,
       brushOpacity: S.brushOpacity, eraserStrength: S.eraserStrength,
@@ -1221,6 +1222,7 @@
     });
     if (typeof settings.penColor === 'string') S.penColor = normalizeHex(settings.penColor);
     if (typeof settings.color === 'string') S.color = normalizeHex(settings.color);
+    S.paintLibraryCode = PaintLibrary.forColor(settings.paintLibraryCode, S.color)?.code || '';
     if (Number.isFinite(settings.colorAlpha)) S.colorAlpha = clamp(settings.colorAlpha, 0, 1);
     if (typeof settings.transparent === 'boolean') S.transparent = settings.transparent;
     applyBrushSettings(settings);
@@ -1234,7 +1236,10 @@
     for (const key of ['detailVisible', 'drawingRangeVisible']) {
       if (typeof settings[key] === 'boolean') S[key] = settings[key];
     }
-    if (Array.isArray(settings.projectSwatches)) S.projectSwatches = settings.projectSwatches.map(s => ({ name: s.name, hex: s.hex }));
+    if (Array.isArray(settings.projectSwatches)) S.projectSwatches = settings.projectSwatches.map(s => {
+      const paint = PaintLibrary.forColor(s.paintCode, s.hex);
+      return { name: s.name, hex: s.hex, ...(paint ? { paintCode: paint.code } : {}) };
+    });
     if (settings.paintAssists) paintAssists.restore(settings.paintAssists);
     if (typeof settings.focusRegion === 'number') S.focusRegion = settings.focusRegion | 0;
     if (settings.recolor && typeof settings.recolor === 'object') {
@@ -1351,6 +1356,7 @@
     updateVariantUI();
     updateProjectPaintControls();
     renderProjectSwatches();
+    renderPaintLibraryTarget();
     if (S.mask) {
       S.lineCtx.putImageData(Vision.buildLineImage(S.mask, S.gray, S.W, S.H), 0, 0);
       drawStoredPensToLineCtx();
@@ -3825,7 +3831,7 @@
         b.addEventListener('click', action); row.appendChild(b);
         return b;
       }
-      const sample = button('', '使用 ' + swatch.name + ' ' + swatch.hex, () => setColor(swatch.hex));
+      const sample = button('', '使用 ' + swatch.name + ' ' + swatch.hex, () => setColor(swatch.hex, swatch.paintCode));
       sample.classList.add('swatch-pick');
       const chip = document.createElement('i'), name = document.createElement('span');
       chip.style.backgroundColor = swatch.hex;
@@ -3851,14 +3857,65 @@
     if (!S.img) return;
     const input = $('#projectSwatchName'), name = input.value.trim();
     if (!name) { input.focus(); toast('请为当前颜色命名'); return; }
-    S.projectSwatches.push({ name, hex: S.color });
+    S.projectSwatches.push({ name, hex: S.color, ...(S.paintLibraryCode ? { paintCode: S.paintLibraryCode } : {}) });
     input.value = '';
     renderProjectSwatches(); markProjectDirty('存入工程色');
   }
-  function setColor(hex) {
+  function paintChoice(paint, detail) {
+    const button = document.createElement('button');
+    const chip = document.createElement('span');
+    const name = document.createElement('span');
+    const end = document.createElement('span');
+    button.type = 'button';
+    button.className = 'paint-library-choice';
+    button.dataset.paintCode = paint.code;
+    button.title = PaintLibrary.label(paint);
+    chip.className = 'paint-library-chip';
+    chip.style.backgroundColor = paint.hex;
+    name.textContent = paint.code + ' ' + paint.name;
+    end.className = 'paint-library-detail';
+    end.textContent = detail;
+    button.append(chip, name, end);
+    button.addEventListener('click', () => setColor(paint.hex, paint.code));
+    return button;
+  }
+
+  function renderPaintLibrary() {
+    const library = PaintLibrary.entries;
+    const hits = PaintMatch.search(library, $('#paintLibraryQuery').value,
+      $('#paintLibraryLine').value, $('#paintLibraryFinish').value);
+    $('#paintLibraryList').replaceChildren(...hits.map(paint => paintChoice(paint,
+      paint.gloss ? paint.finish + ' · ' + paint.gloss : paint.finish)));
+    $('#paintLibraryStatus').textContent = !library.length ? '暂无已核对的郡士色卡数据。' :
+      hits.length ? '找到 ' + hits.length + ' 瓶漆' : '没有符合条件的漆色。';
+  }
+
+  function renderPaintLibraryTarget() {
+    const selected = $('#paintLibrarySelected');
+    const paint = !S.transparent && PaintLibrary.forColor(S.paintLibraryCode, S.color);
+    selected.hidden = !paint;
+    selected.textContent = paint ? PaintLibrary.label(paint) : '';
+    const nearest = $('#paintLibraryNearest');
+    nearest.hidden = S.transparent || !PaintLibrary.entries.length;
+    if (!nearest.hidden) $('#paintLibraryMatches').replaceChildren(
+      ...PaintMatch.nearest(PaintLibrary.entries, S.color)
+        .map(({ paint, delta }) => paintChoice(paint, 'ΔE ' + delta.toFixed(1))));
+  }
+
+  // Descriptive metadata only: the mask, transferred pixels and undo behavior
+  // are independent of the chosen library paint.
+  function describePartPaint(color) {
+    const partIds = photoPartDraft?.group ? photoPartDraft.partIds : [photoPartDraft?.id].filter(Boolean);
+    if (!partIds?.length) return null;
+    const paint = !paintComparison && PaintLibrary.forColor(S.paintLibraryCode, color);
+    return { partIds: Array.from(partIds), code: paint?.code || '', hex: color };
+  }
+
+  function setColor(hex, paintCode = '') {
     if (paintComparison) closePaintComparison(false);
     hex = normalizeHex(hex);
     S.color = hex;
+    S.paintLibraryCode = PaintLibrary.forColor(paintCode, hex)?.code || '';
     S.transparent = false;
     paintAssists.useColor(hex);
     el.colorInput.value = hex;
@@ -3870,12 +3927,14 @@
     markActiveSwatches();
     if (S.recolor.previewOn && recolorWeightKey()) scheduleRecolorPreview(0);
     else updateRecolorUI();
+    renderPaintLibraryTarget();
     markProjectDirty('选择颜色');
   }
 
   function setTransparent() {
     if (paintComparison) closePaintComparison(false);
     S.transparent = true;
+    S.paintLibraryCode = '';
     paintAssists.useColor(S.color);
     updateColorSwatch();
     el.hexInput.value = '';
@@ -3890,6 +3949,7 @@
     } else {
       updateRecolorUI();
     }
+    renderPaintLibraryTarget();
     markProjectDirty('选择透明色');
   }
 
@@ -7827,6 +7887,7 @@
     } else if (result.bounds) putAppliedRepairBounds(result.bounds);
 
     const applied = appliedPhotoRange(weights, rect);
+    const libraryPartPaint = describePartPaint(color);
     recoveredPhotoTrial = false;
     finishRecolorRepair();
     invalidateRecolorWork(true);
@@ -7839,7 +7900,7 @@
       materialOld: materialBefore, materialNew: nextMaterial,
       ...(coatChanges ? { coatChanges } : {}),
       ...(tintKey ? { tintBase: tintBase || captureTint.pairs } : {}),
-      value: { ...(coatChanges ? { coatSwatch: replacement } : {}), ...(tintKey ? { tintKey } : {}), materialBeforeY: referenceBefore, materialAfterY: paintMode ? S.recolor.paintReferenceY : referenceBefore, materialBeforeCount: S.recolor.materialCount, materialAfterCount: paintMode ? nextMaterialCount : S.recolor.materialCount },
+      value: { ...(coatChanges ? { coatSwatch: replacement } : {}), ...(tintKey ? { tintKey } : {}), materialBeforeY: referenceBefore, materialAfterY: paintMode ? S.recolor.paintReferenceY : referenceBefore, materialBeforeCount: S.recolor.materialCount, materialAfterCount: paintMode ? nextMaterialCount : S.recolor.materialCount, ...(libraryPartPaint ? { libraryPartPaint } : {}) },
       idx: result.idx,
       old: result.old,
       new: result.new
@@ -11841,6 +11902,9 @@
     el.hexInput.addEventListener('change', function () {
       commitHex();
     });
+    $('#paintLibraryQuery').addEventListener('input', renderPaintLibrary);
+    $('#paintLibraryLine').addEventListener('change', renderPaintLibrary);
+    $('#paintLibraryFinish').addEventListener('change', renderPaintLibrary);
     el.hexInput.addEventListener('keydown', function (e) {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -12559,12 +12623,14 @@
   function init() {
     PaintReferenceSheet.bind({
       state: S, render: options => renderPaintSchemeCanvas(options), write: savePaintCanvas,
+      trialPaint: () => describePartPaint(currentPaintColor()),
       changed: () => markProjectDirty('保存部位配色清单'), toast
     });
     loadBrushPreset('hard');
     drawBrushPreviews();
     buildPalette();
     renderRecents();
+    renderPaintLibrary();
     setColor(S.color);
     S.pen = freshPenState();
     syncParamsUI();
