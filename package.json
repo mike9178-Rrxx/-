@@ -1,0 +1,11 @@
+{
+  "description": "涂装工坊 · GUNDAM PAINT LAB：给高达模型改色的本地小工具，导入模型照片或线稿，分区后点一下换色。",
+  "license": "MIT",
+  "name": "gundam-paint-lab",
+  "private": true,
+  "scripts": {
+    "test": "node tests/regression.cjs && node tests/ui-smoke.cjs",
+    "test:parity": "node tests/desktop-web-parity.cjs"
+  },
+  "version": "0.1.11"
+}

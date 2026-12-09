@@ -262,6 +262,9 @@
     saveProjectBtn: $('#saveProjectBtn'),
     openProjectBtn: $('#openProjectBtn'),
     emptyOpen: $('#emptyOpen'),
+    emptySampleBtn: $('#emptySampleBtn'),
+    onboardingGuide: $('#onboardingGuide'),
+    onboardingDismiss: $('#onboardingDismiss'),
     fileInput: $('#fileInput'),
     projectInput: $('#projectInput'),
     projectDirtyDot: $('#projectDirtyDot'),
@@ -5546,7 +5549,12 @@
       if (id === recolorRequest) S.recolor.timings.feedbackFrameMs = performance.now() - started;
       setTimeout(resolve, 0);
     }); });
-    if (id !== recolorRequest || version !== recolorImageVersion || generation !== loadGen) return;
+    if (id !== recolorRequest || version !== recolorImageVersion || generation !== loadGen) {
+      // A newer rebuild / cancel superseded this one. Do not leave the tool
+      // stuck in maskPending: the newer job sets maskPending=true again when
+      // it starts, and a cancelled job leaves it false here.
+      S.recolor.maskPending = false; updateRecolorUI(); return;
+    }
     let result;
     try { result = await computeRecolorRange(recolorRangeOptions(S.recolor.seeds, S.recolor.exclusionMask), id, version); } catch (error) {
       if (id === recolorRequest) { S.recolor.maskPending = false; setRecolorStatus('范围计算失败，请重新取色：' + error.message, 'warn'); updateRecolorUI(); }
@@ -5554,12 +5562,20 @@
     }
     const stale = () => id !== recolorRequest || version !== recolorImageVersion || generation !== loadGen ||
       image !== S.recolorImage || S.processing || S.recolor.frozen;
-    if (!result || stale()) return;
+    if (!result || stale()) { S.recolor.maskPending = false; updateRecolorUI(); return; }
     let change;
     if (S.recolor.scope === 'local') restoreSelectionEdges(result);
     if (addition) {
       change = await measureAutomaticAddition(addition, result, stale);
-      if (!change || stale()) return;
+      if (!change || stale()) {
+        // measureAutomaticAddition returns null when stale() fires inside its
+        // tile loop, and stale() can also turn true while measuring. Either
+        // way this was the only return after maskPending=true that did not
+        // clear it. Only clear when this job is still the current one, so a
+        // newer rebuild that superseded us keeps its own pending flag.
+        if (id === recolorRequest) { S.recolor.maskPending = false; updateRecolorUI(); }
+        return;
+      }
     }
     const field = key => ColorRangeRecolor.peekRangeMap ? ColorRangeRecolor.peekRangeMap(result, key) : result[key];
     const weights = field('weights');
@@ -8004,7 +8020,7 @@
     el.clearBtn.disabled = busy || noImg;
     el.rerunBtn.disabled = busy || noImg;
     el.exportBtn.disabled = busy || noImg;
-    $('#hdPhotoExport').hidden = noImg || !hdOriginal || S.workflow !== 'recolor';
+    $('#hdPhotoExport').hidden = noImg || S.workflow !== 'recolor';
     $('#hdPhotoExport').disabled = busy;
     updateProjectUI();
     updateVariantUI();
@@ -10536,6 +10552,8 @@
           event.preventDefault();
           return;
         }
+        if (variant.id !== S.currentVariantId &&
+            !window.confirm('切换配色方案前请注意：手绘细节由同一工程的所有配色方案共享，切换方案会清空撤销与重做历史。确定要切换到「' + variant.name + '」吗？')) return;
         select.focus({ preventScroll: true });
         applyPaletteVariant(variant.id);
       });
@@ -10781,13 +10799,13 @@
     if (S.processing || S.restoreInProgress || S.drag || S.recolor.maskPending) throw new Error('请等当前编辑完成后再导出');
     if (S.recolor.previewOn || paintAssists.pending()) throw new Error('请先完成或关闭当前预览');
     if (variantDetails.get(S.currentVariantId)?.count)
-      throw new Error('实验暂不能重建当前方案的专属细节，请使用常规导出保留这些编辑');
+      throw new Error('原图尺寸导出暂不能重建当前方案的专属细节，请使用常规导出保留这些编辑');
     if (S.showLines || S.showRegions || S.penPaths.length || S.colors.some(Boolean) || S.brushAlpha.some(Boolean))
-      throw new Error('实验暂不能重建手绘、透明贴花、分色细节、线条或填色，请使用常规导出保留这些编辑');
+      throw new Error('原图尺寸导出暂不能重建手绘、透明贴花、分色细节、线条或填色，请使用常规导出保留这些编辑');
     const layers = S.history.filter(item => item.type === 'recolor' && !item.repairData);
     const entry = layers[0];
     if (layers.length !== 1 || !entry.coatChanges || !S.recolor.paintCoats || entry.tintBase || entry.patches)
-      throw new Error('实验仅支持一次独立照片喷漆及其修正，请使用常规导出保留其他编辑');
+      throw new Error('原图尺寸导出仅支持一次独立照片喷漆及其修正，请使用常规导出保留其他编辑');
     const raw = S.srcData.data, painted = S.recolorImage.data, coats = S.recolor.paintCoats;
     const swatch = entry.value?.coatSwatch;
     if (!Number.isInteger(swatch)) throw new Error('工程缺少喷漆色卡');
@@ -10795,7 +10813,7 @@
     for (let p = 0; p < coats.length; p++) {
       const coat = coats[p], k = p * 4;
       if (coat >>> 24) {
-        if ((coat & 0xffffff) !== swatch) throw new Error('实验暂不能重建多种漆色层');
+        if ((coat & 0xffffff) !== swatch) throw new Error('原图尺寸导出暂不能重建多种漆色层');
         touched++;
       } else if (raw[k] !== painted[k] || raw[k + 1] !== painted[k + 1] || raw[k + 2] !== painted[k + 2])
         throw new Error('工程含有无法识别成单部位喷漆的改色');
@@ -10836,15 +10854,26 @@
       referenceSource: live ? 'live' : 'reconstructed' };
   }
 
+  /* 原片校验失败时用人话说明，并允许重新选择原片；不要直接抛出技术错误或生成错误的 PNG。 */
+  const HD_PHOTO_MISMATCH_MESSAGE = '这张原片和工程里的不是同一张（尺寸或内容对不上），请重新选当时导入的那张照片';
+  function hdPhotoFriendlyMessage(message) {
+    const text = String(message || '');
+    if (text.includes('不是同一张') || text.includes('源像素内容不一致') ||
+        text.includes('尺寸或方向') || text.includes('尺寸或内容对不上')) return HD_PHOTO_MISMATCH_MESSAGE;
+    return text;
+  }
   function updateHdPhotoDialog(message) {
     const busy = !!hdPhotoOperation;
     let disabled = busy || !hdOriginal?.file;
     if (!busy && !message) {
-      try {
+      if (!hdOriginal) {
+        message = '这张图没有更大的原片（原图尺寸与工作图一致），请用常规导出 PNG。';
+        disabled = true;
+      } else try {
         PhotoHDExport.assertDimensions(hdOriginal?.width, hdOriginal?.height);
         hdPhotoCoat();
         message = hdOriginal.file ? '原片已关联，将重建已应用的单部位喷漆。' : '请选择工程最初使用的原片。';
-      } catch (error) { message = error.message; disabled = true; }
+      } catch (error) { message = hdPhotoFriendlyMessage(error.message); disabled = true; }
     }
     hdPhotoStatus.textContent = message || '';
     hdPhotoAttach.disabled = busy || !hdOriginal;
@@ -10864,7 +10893,7 @@
       if (hdOriginal !== documentSource) return;
       documentSource.file = file;
     } catch (error) {
-      message = controller.signal.aborted ? '已取消关联。' : error.message;
+      message = controller.signal.aborted ? '已取消关联。' : hdPhotoFriendlyMessage(error.message);
     } finally {
       hdPhotoOperation = null;
       updateHdPhotoDialog(message);
@@ -10888,11 +10917,11 @@
       hdPhotoStatus.textContent = work.referenceSource === 'live' ? '正在分块重建原图尺寸 PNG…'
         : '正在根据工程重算受光，对照常规导出核对旧工程的成色…';
       output = await PhotoHDExport.render(image, work, { signal, onProgress: (done, all) => { hdPhotoProgress.value = done / all; } });
-      const filename = originalName + '-原图尺寸-实验.png';
+      const filename = originalName + '-原图尺寸.png';
       signal.throwIfAborted();
       const file = await savePaintCanvas(output, filename, signal);
       message = file ? '已导出 ' + file : '已取消保存。';
-    } catch (error) { message = signal.aborted ? '已取消原图导出。' : '原图导出失败：' + (error.message || String(error)); }
+    } catch (error) { message = signal.aborted ? '已取消原图导出。' : '原图导出失败：' + hdPhotoFriendlyMessage(error.message || String(error)); }
     finally {
       if (output) output.width = output.height = 1;
       hdPhotoOperation = null;
@@ -11396,6 +11425,21 @@
     if (showToast !== false) toast('示例线稿已载入，直接点区域就能上色');
   }
 
+  /* 第一次打开的三步引导：只在空白启动页显示一次，点“知道了”后不再显示。 */
+  const ONBOARDING_SEEN_KEY = 'gundam-paint-lab.onboarding-seen';
+  function dismissOnboarding() {
+    try { localStorage.setItem(ONBOARDING_SEEN_KEY, '1'); } catch (error) { /* 本次会话内不再显示 */ }
+    if (el.onboardingGuide) el.onboardingGuide.hidden = true;
+  }
+  function maybeShowOnboarding() {
+    if (!el.onboardingGuide) return;
+    try {
+      if (new URLSearchParams(location.search).get('demo') === '1') return;
+      if (localStorage.getItem(ONBOARDING_SEEN_KEY)) return;
+    } catch (error) { /* 读不到本地存储时仍显示一次 */ }
+    el.onboardingGuide.hidden = false;
+  }
+
   /* ===================== 事件绑定 ===================== */
   function setPanelCollapsed(collapsed) {
     document.body.classList.toggle('panel-collapsed', collapsed);
@@ -11559,6 +11603,8 @@
     });
     el.openBtn.addEventListener('click', () => chooseInput('image'));
     el.emptyOpen.addEventListener('click', () => chooseInput('image', el.emptyOpen.dataset.startWorkflow));
+    if (el.emptySampleBtn) el.emptySampleBtn.addEventListener('click', function () { loadSample(); });
+    if (el.onboardingDismiss) el.onboardingDismiss.addEventListener('click', dismissOnboarding);
     if (el.panelToggle) el.panelToggle.addEventListener('click', function () {
       setPanelCollapsed(!document.body.classList.contains('panel-collapsed'));
     });
@@ -12477,6 +12523,7 @@
     updateHistoryUI();
     render();
     checkAutosaveOnStartup();
+    maybeShowOnboarding();
     window.addEventListener('beforeunload', function () {
       if (desktopClosing || !S.img || !S.projectDirty || S.autosaveBusy ||
           S.drag?.type === 'paint' || S.drag?.type === 'appliedRepair' || S.autosaveRevision === S.autosaveSavedRevision) return;
@@ -12504,6 +12551,8 @@
     run: runPipeline,
     exportPNG: exportPNG,
     sample: loadSample,
+    showOnboarding: maybeShowOnboarding,
+    dismissOnboarding: dismissOnboarding,
     setColor: setColor,
     setTool: setTool,
     selectBrushPreset: selectBrushPreset,

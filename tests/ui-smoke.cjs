@@ -58,6 +58,43 @@ const root = path.resolve(__dirname, '..');
     const s = __paint.state, r = document.querySelector('#view').getBoundingClientRect();
     return { x: r.left + s.panX + x * s.zoom, y: r.top + s.panY + y * s.zoom };
   }, probe);
+  // 探针只在蓝块左缘内 2px。工具栏显隐、预览/抓方案、撤销等操作都会
+  // 改变栏高，舞台经 ResizeObserver 重算 fitView()，旧 pt 的缩放/平移
+  // 随即过时，点下去会落到灰色背景上（122 行就是这样超时的）。
+  // 所以首次取色之后，每次点击/拖动前都要用当前 zoom/pan 重新换算。
+  const currentPt = async () => {
+    await page.waitForFunction(() => document.querySelector('#view').clientHeight === Math.floor(document.querySelector('#stage').getBoundingClientRect().height));
+    return page.evaluate(({ x, y }) => {
+      const s = __paint.state, r = document.querySelector('#view').getBoundingClientRect();
+      return { x: r.left + s.panX + x * s.zoom, y: r.top + s.panY + y * s.zoom };
+    }, probe);
+  };
+  // 与 122 行诊断相同的输出：超时时先打印取色状态再原样抛出。
+  // maskPending=true/count=0 是计算卡住；maskPending=false/count=0
+  // 是点击没启动计算或计算被取消后返回空；seedRgb 约 226,226,226
+  // 说明点偏到了灰底，seed 在蓝块内仍被保护则是背景模型误判。
+  const logRecolorDiagnostic = async (label, points) => {
+    console.log(`DIAGNOSTIC ui-smoke:${label} recolor-state`, JSON.stringify(await page.evaluate(() => {
+      const s = __paint.recolor.state();
+      const seed = s.seeds[s.seeds.length - 1];
+      let seedRgb = null;
+      if (seed) {
+        const st = __paint.state, d = st.srcData.data;
+        const k = (Math.round(seed.y) * st.W + Math.round(seed.x)) * 4;
+        seedRgb = { r: d[k], g: d[k + 1], b: d[k + 2] };
+      }
+      return { count: s.count, maskPending: s.maskPending, previewOn: s.previewOn, picking: s.picking, seeds: s.seeds, seedRgb, zoom: __paint.state.zoom, panX: __paint.state.panX, panY: __paint.state.panY, frozen: s.frozen, tool: __paint.state.tool, workflow: __paint.state.workflow, status: s.status };
+    })));
+    if (points) console.log(`DIAGNOSTIC ui-smoke:${label} click-points`, JSON.stringify(points));
+  };
+  const waitRecolorCount = async (label, points) => {
+    try {
+      await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+    } catch (error) {
+      await logRecolorDiagnostic(label, points);
+      throw error;
+    }
+  };
   await page.mouse.click(pt.x, pt.y);
   await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
   const marked = await page.evaluate(() => __paint.recolor.state());
@@ -83,8 +120,9 @@ const root = path.resolve(__dirname, '..');
   assert.deepEqual(await page.evaluate(() => ({ pixels: Array.from(__paint.state.recolorImage.data), history: __paint.state.history.length })), repairBefore, '排除不得改正式层或历史');
   await page.locator('#recolorResampleBtn').click();
   assert.equal(await page.evaluate(() => __paint.recolor.state().picking), true);
-  await page.mouse.click(pt.x, pt.y);
-  await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+  const resamplePt = await currentPt();
+  await page.mouse.click(resamplePt.x, resamplePt.y);
+  await waitRecolorCount('resample', { probe, pt: resamplePt });
   const liveDiagnostics = await page.evaluate(() => __paint.getCurrentDiagnostics());
   assert.equal(liveDiagnostics.selection.count, markedCount);
   assert.equal(liveDiagnostics.segmentation.nonEmptyRegions, await page.evaluate(() => new Set(Array.from(__paint.state.labels).filter(id => id > 0)).size));
@@ -118,8 +156,35 @@ const root = path.resolve(__dirname, '..');
     const d = ctx.getImageData(x, y, 1, 1).data;
     return { r: d[0], g: d[1], b: d[2], a: d[3] };
   }, probe), old, '方案必须捕获正式改色层');
-  await page.mouse.click(pt.x, pt.y);
-  await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+  // 第二次取色前重新换算屏幕点：预览与抓方案会触发 updateRecolorBar，
+  // 工具栏按钮显隐可能改变栏高，舞台随之被 ResizeObserver 重算 fitView，
+  // 旧 pt 的缩放/平移已过时，会点到别的像素上（探针只在蓝块左缘内 2px）。
+  const pt2 = await currentPt();
+  await page.mouse.click(pt2.x, pt2.y);
+  try {
+    await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+  } catch (error) {
+    // Diagnostic only: log the recolor state at timeout, then rethrow so the
+    // test still fails the same way. maskPending=true/count=0 means the
+    // calculation is stuck; maskPending=false/count=0 means the click never
+    // started a calculation (or it was cancelled and returned count 0).
+    // seeds now carries x/y and seedRgb carries the sampled pixel, so a
+    // stale screen point (seed on gray background) can be told apart from
+    // a background-model misclassification (seed on blue, still protected).
+    console.log('DIAGNOSTIC ui-smoke:122 recolor-state-after-second-click', JSON.stringify(await page.evaluate(() => {
+      const s = __paint.recolor.state();
+      const seed = s.seeds[s.seeds.length - 1];
+      let seedRgb = null;
+      if (seed) {
+        const st = __paint.state, d = st.srcData.data;
+        const k = (Math.round(seed.y) * st.W + Math.round(seed.x)) * 4;
+        seedRgb = { r: d[k], g: d[k + 1], b: d[k + 2] };
+      }
+      return { count: s.count, maskPending: s.maskPending, previewOn: s.previewOn, picking: s.picking, seeds: s.seeds, seedRgb, zoom: __paint.state.zoom, panX: __paint.state.panX, panY: __paint.state.panY, frozen: s.frozen, tool: __paint.state.tool, workflow: __paint.state.workflow, status: s.status };
+    })));
+    console.log('DIAGNOSTIC ui-smoke:122 click-points', JSON.stringify({ probe, pt, pt2 }));
+    throw error;
+  }
   await page.locator('#recolorPreviewBtnBar').click();
   await page.waitForFunction(() => __paint.recolor.state().previewCount > 0);
   assert.ok(await page.locator('#recolorApplyBtnBar').isEnabled());
@@ -139,9 +204,10 @@ const root = path.resolve(__dirname, '..');
   // 左侧工具栏：先框矩形区域，再取色 -> Restrict To Region
   await page.locator('#recolorModeRect').click();
   assert.equal(await page.evaluate(() => __paint.state.recolor.mode), 'rect');
-  await page.mouse.move(pt.x - 55, pt.y - 55);
+  const rectPt = await currentPt();
+  await page.mouse.move(rectPt.x - 55, rectPt.y - 55);
   await page.mouse.down();
-  await page.mouse.move(pt.x + 55, pt.y + 55, { steps: 5 });
+  await page.mouse.move(rectPt.x + 55, rectPt.y + 55, { steps: 5 });
   await page.mouse.up();
   assert.ok(await page.evaluate(() => !!__paint.state.selMask), '矩形区域应写入选区');
   assert.equal(await page.evaluate(() => __paint.state.recolor.restrict), true, '框选区域后自动限定改色范围');
@@ -158,11 +224,12 @@ const root = path.resolve(__dirname, '..');
   assert.deepEqual(await selection(), rectangle, '重做应恢复原矩形和改色限制');
 
   await page.locator('#recolorModeLasso').click();
-  await page.mouse.move(pt.x - 45, pt.y - 45);
+  const lassoPt = await currentPt();
+  await page.mouse.move(lassoPt.x - 45, lassoPt.y - 45);
   await page.mouse.down();
-  await page.mouse.move(pt.x + 45, pt.y - 40, { steps: 4 });
-  await page.mouse.move(pt.x + 12, pt.y + 52, { steps: 4 });
-  await page.mouse.move(pt.x - 45, pt.y - 45, { steps: 4 });
+  await page.mouse.move(lassoPt.x + 45, lassoPt.y - 40, { steps: 4 });
+  await page.mouse.move(lassoPt.x + 12, lassoPt.y + 52, { steps: 4 });
+  await page.mouse.move(lassoPt.x - 45, lassoPt.y - 45, { steps: 4 });
   await page.mouse.up();
   const lasso = await selection();
   assert.equal(lasso.kind, 'lasso');
@@ -173,8 +240,9 @@ const root = path.resolve(__dirname, '..');
   await page.keyboard.press('Control+Shift+z');
   assert.deepEqual(await selection(), lasso, '改色按钮有焦点时也可重做套索');
 
-  await page.mouse.click(pt.x, pt.y);
-  await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+  const afterLassoPt = await currentPt();
+  await page.mouse.click(afterLassoPt.x, afterLassoPt.y);
+  await waitRecolorCount('208-after-lasso', { probe, pt: afterLassoPt });
   await page.locator('#recolorPreviewBtnBar').click();
   await page.waitForFunction(() => __paint.recolor.state().previewCount > 0);
   await page.locator('#recolorRegionClear').click();
@@ -194,8 +262,9 @@ const root = path.resolve(__dirname, '..');
   assert.deepEqual(await selection(), emptySelection, '计算中清除应让旧范围失效');
   assert.equal(await page.evaluate(() => __paint.recolor.state().count), 0);
   await page.locator('#railUndo').click();
-  await page.mouse.click(pt.x, pt.y);
-  await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+  const afterClearPt = await currentPt();
+  await page.mouse.click(afterClearPt.x, afterClearPt.y);
+  await waitRecolorCount('after-clear-during-calculation', { probe, pt: afterClearPt });
   await page.locator('#recolorPreviewBtnBar').focus();
   await page.keyboard.press('Escape');
   assert.deepEqual(await selection(), emptySelection, 'Esc 应一次清掉已完成的套索和取色范围');
@@ -204,8 +273,9 @@ const root = path.resolve(__dirname, '..');
   await page.keyboard.press('Control+z');
   assert.deepEqual(await selection(), rectangle);
 
-  await page.mouse.click(pt.x, pt.y);
-  await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
+  const restrictedPt = await currentPt();
+  await page.mouse.click(restrictedPt.x, restrictedPt.y);
+  await waitRecolorCount('restricted', { probe, pt: restrictedPt });
   const restricted = await page.evaluate(() => {
     const s = __paint.state, w = s.recolor.weights, m = s.selMask;
     let outside = 0;
@@ -306,6 +376,7 @@ const root = path.resolve(__dirname, '..');
   await page.locator('#variantName').fill('红色方案');
   await page.locator('#variantCaptureBtn').click();
   assert.equal(await page.locator('.variant-item').count(), 2);
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('.variant-item').first().locator('.variant-select').click();
   await page.waitForFunction(({ p, blue }) => __paint.state.currentVariantId === __paint.state.variants[0].id && __paint.state.colors[p] === blue, { p: variantPoint.p, blue: variantBlue });
   assert.equal(await page.locator('.variant-item.active').count(), 1);
@@ -357,6 +428,7 @@ const root = path.resolve(__dirname, '..');
   const afterDecodeColor = await page.evaluate(({ p }) => __paint.state.colors[p], variantPoint);
   await page.mouse.up();
   assert.equal(afterDecodeColor, draggingColor, '未松鼠标的新填色也会使旧方案切换失效');
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('.variant-item').first().locator('.variant-select').click();
   await page.waitForFunction(({ p, blue }) => __paint.state.currentVariantId === __paint.state.variants[0].id && __paint.state.colors[p] === blue, { p: variantPoint.p, blue: variantBlue });
   await page.locator('.variant-item').last().locator('.variant-action').last().click();

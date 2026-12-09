@@ -83,7 +83,7 @@
         </svg>
         <span>导出 PNG 图片</span>
       </button>
-      <button type="button" class="btn ghost" id="hdPhotoExport" title="实验：从重新校验的原片导出 PNG" hidden>原图尺寸导出</button>
+      <button type="button" class="btn ghost" id="hdPhotoExport" title="原图尺寸导出：从重新校验的原片导出 PNG">原图尺寸导出</button>
       <button type="button" class="btn ghost icon-only panel-toggle" id="panelToggle" aria-controls="toolPanel" aria-expanded="true" aria-label="收起右栏" title="收起右栏">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M14 5v14M17 9h1M17 12h1M17 15h1"/></svg>
       </button>
@@ -412,7 +412,17 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.4"/><path d="m4 17 4-4 3 3 4-6 5 6"/></svg>
             打开模型照片试色
           </button>
+          <button type="button" class="btn ghost" id="emptySampleBtn">示例线稿</button>
           <p id="photoStartHint">点选装甲，预览新的漆色。</p>
+          <div class="onboarding-guide" id="onboardingGuide" hidden>
+            <h2>三步开始试色</h2>
+            <ol>
+              <li><b>1 · 打开照片</b>：点「打开模型照片试色」，或直接试试「示例线稿」。</li>
+              <li><b>2 · 点一块装甲</b>：点肩甲取色，漏选按住 Shift 点选。</li>
+              <li><b>3 · 预览再应用</b>：选好目标色点「预览」，满意后点「应用改色」。</li>
+            </ol>
+            <button type="button" class="btn ghost small" id="onboardingDismiss">知道了，不再显示</button>
+          </div>
         </div>
       </div>
 
@@ -455,6 +465,7 @@
           <div class="variant-list" id="variantList">
             <span class="variants-empty">还没有保存的配色方案</span>
           </div>
+          <p class="variant-shared-note">手绘细节由同一工程的所有配色方案共享；切换方案会清空撤销与重做历史。</p>
 
         </section>
 
@@ -759,7 +770,8 @@
   </fieldset>
 </dialog>
 <dialog class="file-dialog" id="hdPhotoDialog" aria-labelledby="hdPhotoTitle" aria-describedby="hdPhotoStatus">
-  <h2 id="hdPhotoTitle">原图尺寸导出 · 实验</h2>
+  <h2 id="hdPhotoTitle">原图尺寸导出</h2>
+  <p class="hint">需要重新选择当时导入的那张原片，系统会校验尺寸和内容是否一致；导出可能需要几秒。仅支持一次独立照片喷漆。</p>
   <p id="hdPhotoStatus" role="status"></p>
   <progress id="hdPhotoProgress" value="0" max="1" aria-label="原图导出进度" hidden></progress>
   <fieldset aria-label="原图尺寸导出方式">

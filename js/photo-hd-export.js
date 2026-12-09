@@ -1,4 +1,4 @@
-/* Experimental single-coat rendering from an independently verified photo. */
+/* Single-coat rendering from an independently verified photo. */
 (function (global) {
   'use strict';
 
@@ -11,12 +11,12 @@
   function assertDimensions(W, H) {
     if (!Number.isInteger(W) || !Number.isInteger(H) || W < 1 || H < 1 ||
       W > maxSide || H > maxSide || W * H > maxPixels)
-      throw new Error('原图尺寸导出实验最多支持 2000 万像素，且最长边不超过 8192 像素');
+      throw new Error('原图尺寸导出最多支持 2000 万像素，且最长边不超过 8192 像素');
   }
 
   function checkWorkingPixels(expected, actual) {
     if (expected.length !== actual.length || expected.some((value, i) => value !== actual[i]))
-      throw new Error('原片缩回后与工程的源像素内容不一致，请选择打开时使用的原片');
+      throw new Error('这张原片和工程里的不是同一张（尺寸或内容对不上），请重新选当时导入的那张照片');
   }
 
   async function attach(file, dimensions, work, signal) {
@@ -32,7 +32,7 @@
     } finally { URL.revokeObjectURL(url); }
     signal.throwIfAborted();
     if (image.naturalWidth !== width || image.naturalHeight !== height)
-      throw new Error('原片尺寸或方向与工程记录不一致');
+      throw new Error('这张原片和工程里的不是同一张（尺寸或内容对不上），请重新选当时导入的那张照片');
     const canvas = makeCanvas(work.W, work.H), ctx = canvas.getContext('2d', { willReadFrequently: true });
     try {
       // Same EXIF-aware decoded image, interpolation and dimensions as ingest.
