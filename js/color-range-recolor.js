@@ -7187,7 +7187,8 @@
     return sum / 6;
   }
 
-  const paintToneHalo = 18;
+  // Include the edge foreground, the smoothing ray and its groove trace.
+  const paintToneHalo = 24;
   const paintProbeRays = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[1,-1],[-1,1]];
   function paintCode(src, k) {
     return .2126 * src[k] + .7152 * src[k+1] + .0722 * src[k+2];
@@ -7195,10 +7196,58 @@
 
   // All reads are from the original photo and the unmodified surface mask.
   // A finite footprint makes tiles, comparison crops and commit strips agree.
-  function probePaintSurface(src, W, H, readSurface, region, radius) {
+  function probePaintSurface(src, W, H, readSurface, region, flat) {
     const supported = (q, min) => readSurface(q) >= min && src[4*q+3] >= 8 && (!region || region[q]);
     const inside = (x,y) => x >= 0 && x < W && y >= 0 && y < H;
     const lowSamples = [];
+    // Same evidence as selection's groove tracing: a shallow-width trough
+    // with paint on both flanks, continuing along its tangent. This probe is
+    // read-only and does not let the selection grow into any missing pixel.
+    function grooveBanks(x, y, dx, dy, floor) {
+      let bank = 255, width = -1;
+      for (let sign = -1; sign <= 1; sign += 2) {
+        let found = 0;
+        for (let d = 1; d <= 3; d++) {
+          const a = x + sign*d*dx, b = y + sign*d*dy;
+          if (!inside(a,b) || !supported(b*W+a,224)) break;
+          const v = paintCode(src,4*(b*W+a));
+          if (v - floor >= 29) { found = v; width += d; break; }
+          if (v < floor-12) break;
+        }
+        if (!found) return 0;
+        bank = Math.min(bank,found);
+      }
+      return width <= 3 ? bank : 0;
+    }
+    function groove(x,y,floor) {
+      for (let i = 0; i < paintProbeRays.length; i += 2) {
+        const [dx,dy] = paintProbeRays[i];
+        const bank = grooveBanks(x,y,dx,dy,floor);
+        if (!bank) continue;
+        let length = 0;
+        for (let sign = -1; sign <= 1; sign += 2) {
+          let shift = 0;
+          for (let n=1; n<=5; n++) {
+            // Require a continuous short trace, not a dark JPEG block or
+            // a dot which happens to have two brighter pixels beside it.
+            const a=x-n*sign*dy, b=y+n*sign*dx;
+            let next=null, best=Infinity;
+            for (let offset=shift-1; offset<=shift+1; offset++) {
+              if (Math.abs(offset)>Math.ceil(n/2)) continue;
+              const u=a+offset*dx, v=b+offset*dy, q=v*W+u;
+              if (!inside(u,v) || !supported(q,224)) continue;
+              const trace=paintCode(src,4*q), distance=Math.abs(trace-floor)+Math.abs(offset-shift);
+              if (distance>11 || distance>=best || !grooveBanks(u,v,dx,dy,trace)) continue;
+              best=distance; next=offset;
+            }
+            if (next==null) break;
+            shift=next; length++;
+          }
+        }
+        if (length>=6) return bank;
+      }
+      return 0;
+    }
     return function (p, measured) {
       const x = p % W, y = p / W | 0, k = 4*p, center = paintCode(src,k);
       const core = readSurface(p) >= 224;
@@ -7224,6 +7273,8 @@
       if (spot) lowSamples.sort((a,b)=>a-b);
       const mid = lowSamples.length >> 1;
       const base = spot ? (lowSamples[mid]+lowSamples[(lowSamples.length-1)>>1])*.5 : center;
+      const bank = flat && core && !spot ? groove(x,y,center) : 0;
+      if (bank) return { y:measured, spot:0, crease:bank-center, bank };
       let crease = 0;
       if (core && !spot && center < 135) {
         for (let i = 0; i < paintProbeRays.length; i += 2) {
@@ -7260,14 +7311,18 @@
       for (let i = 0; i < 4; i++) {
         const [dx,dy] = paintProbeRays[i], step = dx+dy*W;
         let last = base;
-        for (let d = 1; d <= radius; d++) {
+        for (let d = 1; d <= 8; d++) {
           if (!inside(x+d*dx,y+d*dy)) break;
           const q = p+d*step, j=4*q;
           if (!supported(q,224)) break;
           const v=paintCode(src,j);
           if (Math.abs(v-last)>43 || Math.abs(v-base)>55 ||
               Math.abs(src[j]-src[j+1]-rr)>15 || Math.abs(src[j+2]-src[j+1]-bb)>15) break;
-          sum += v; total++;
+          if (flat && (last-v > 12 || base-v > 18) && groove(x+d*dx,y+d*dy,v)) break;
+          // Limit more distant influence near a demanding lighting step;
+          // the full short footprint is used on surfaces with small noise.
+          const influence = flat && d > 4 ? clamp((55-Math.abs(v-base))/21,0,1) : 1;
+          sum += v*influence; total += influence;
           last = v;
         }
       }
@@ -7308,6 +7363,21 @@
     return Math.max(swatchY*floor, mapped + swatchY*floor*shade*shade);
   }
 
+
+  function flatPaintTone(surface, referenceY, paintY, shapedY, amount) {
+    if (amount === 0) return paintY;
+    const swatch = encodeSrgb(paintY);
+    const ambient = swatch + (encodeSrgb(shapedY)-swatch)*amount;
+    if (!surface.bank) return decodeSrgb(ambient);
+    // Smooth the paint, not the engraving. A deliberate 0% still gives
+    // a true color fill; a nonzero setting restores the measured relief
+    // separately instead of dragging the line up toward the paint card.
+    const bank = encodeSrgb(shapePaintTone({ y:decodeSrgb(surface.bank), crease:0 },referenceY,paintY));
+    const depth = Math.max(0,surface.bank-encodeSrgb(surface.y));
+    const recessed = swatch+(bank-swatch)*amount-depth*clamp(amount/.28,0,1);
+    const floor = Math.min(encodeSrgb(surface.y),swatch*.14);
+    return decodeSrgb(Math.max(floor,Math.min(ambient,recessed)));
+  }
 
   function unpaintedPhotoHighlight(original, current, k, swatch) {
     const r = original[k], g = original[k+1], b = original[k+2];
@@ -7433,7 +7503,7 @@
     // supplies unchanged pixels and the exact undo colours, including other parts.
     const replacePart = photo && opts.replacePhotoPaint;
     const underlay = replacePart ? original : src;
-    const probe = shape && !opts.rendered && probePaintSurface(original, W, H, paintSurface, opts.regionMask, flatShade == null ? 8 : 12);
+    const probe = shape && !opts.rendered && probePaintSurface(original, W, H, paintSurface, opts.regionMask, flatShade != null);
     const shapeSupport = shape && (p => !opts.regionMask || opts.regionMask[p] ? paintSurface(p) : 0);
     const tintBase = !paint && opts.tintBase, captureTint = !paint && opts.captureTint;
     let tintIndex = 0;
@@ -7564,7 +7634,8 @@
             // explicit reference is still honored by the editor.
             const limitedReference = sampleY > 0 && !opts.fixedPaintLight ?
               decodeSrgb(anchorTone + .25*clamp(encodeSrgb(referenceY)-anchorTone,-14,14)) : referenceY;
-            const mappedY = surface ? shapePaintTone(surface, Math.max(limitedReference,linearSrgb[1]),paintY) :
+            const shapeReference = Math.max(limitedReference,linearSrgb[1]);
+            const mappedY = surface ? shapePaintTone(surface,shapeReference,paintY) :
               finish ? finishPaintTone(quietY, rimY, paintY, photo) : paintLinearTone(observedY, rimY, paintY, photo);
             const basePaintY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
             // A pale highlight or separately appended light panel should
@@ -7572,7 +7643,7 @@
             const localBalance = darkCoatStrength && !surface?.crease && flatShade == null && darkCoatStrength *
               clamp((linearSrgb[122] - observedY) / (linearSrgb[122] - linearSrgb[90]), 0, 1);
             const paintedY = flatShade != null ?
-              (flatShade === 0 ? paintY : decodeSrgb(encodeSrgb(paintY)+(encodeSrgb(basePaintY)-encodeSrgb(paintY))*flatShade)) :
+              flatPaintTone(surface,shapeReference,paintY,basePaintY,flatShade) :
               localBalance ? balanceDarkCoat(basePaintY, swatchTone, localBalance) : basePaintY;
             // Keep the swatch tint until a channel runs out of headroom, then
             // move towards neutral at the same luminance rather than clip channels.

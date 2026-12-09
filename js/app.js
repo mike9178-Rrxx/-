@@ -53,7 +53,7 @@
       target: null,           // 取色点颜色 0xRRGGBB；null = 尚未取色
       targetHex: '',
       seeds: [],
-      transferMode: 'paint', flatPaint: false, flatShade: 32,
+      transferMode: 'paint', flatPaint: false, flatShade: 50,
       scope: 'local',
       includeBackground: true, showBackground: false, backgroundEdits: [], backgroundMode: '',
       edgeExpand: 2, coreWeights: null,
@@ -1249,7 +1249,7 @@
     // Projects saved before precise picking keep their legacy masks.
     S.recolor.preciseSelection = settings.recolor?.preciseSelection === true;
     S.recolor.flatPaint = settings.recolor?.flatPaint === true;
-    S.recolor.flatShade = Number.isFinite(settings.recolor?.flatShade) ? clamp(settings.recolor.flatShade, 0, 100) : 32;
+    S.recolor.flatShade = Number.isFinite(settings.recolor?.flatShade) ? clamp(settings.recolor.flatShade, 0, 100) : 50;
     if (settings.recolor && typeof settings.recolor === 'object') {
       S.recolor.includeBackground = settings.recolor.includeBackground !== false;
       S.recolor.backgroundEdits = (settings.recolor.backgroundEdits || []).map(edit => ({ ...edit }));
