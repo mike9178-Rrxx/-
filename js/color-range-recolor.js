@@ -980,14 +980,25 @@
     function recoverMixedRay(p, x, y, dx, dy, a) {
       const ray = (d, side = 0) => at(x + dx * d - dy * side, y + dy * d + dx * side);
       const strip = [];
-      if (maxDelta(a, rgb(ray(-1))) > 18/255) return;
-      for (let d = 1; d <= 6; d++) {
+      // A wider tolerance can move the core onto a partially mixed pixel.
+      // Refit from the nearest stable pair inside that same core instead of
+      // treating its new boundary as a cut in the photograph.
+      let origin = 0;
+      while (true) {
+        const inner = ray(origin - 1);
+        if (!visible(inner) || !coreAt(inner) || conflicts(inner, p)) return;
+        const color = rgb(inner);
+        if (maxDelta(a, color) <= 18/255) break;
+        if (--origin < -4) return;
+        a = color;
+      }
+      for (let d = origin + 1; d <= origin + 6; d++) {
         const q = ray(d), next = ray(d + 1);
-        if (!visible(q) || coreAt(q)) return;
+        if (!visible(q) || (d > 0 && coreAt(q))) return;
         if (!visible(next)) return;
         const b = rgb(q), after = rgb(next);
-        const flat = !coreAt(next) && maxDelta(b, after) <= 6/255;
-        const recess = !coreAt(next) && Y(b) <= Y(a) * .5 && Y(after) - Y(b) >= 8/255 &&
+        const flat = d > 0 && !coreAt(next) && maxDelta(b, after) <= 6/255;
+        const recess = d > 0 && !coreAt(next) && Y(b) <= Y(a) * .5 && Y(after) - Y(b) >= 8/255 &&
           strip.length && Y(rgb(strip[strip.length - 1])) - Y(b) >= 8/255;
         if (!flat && !recess) {
           strip.push(q);
@@ -1011,17 +1022,17 @@
           previous = t;
           weights.push(Math.round(255 * t));
         }
-        for (let i = 0; i < Math.min(mixedDepth, strip.length); i++) {
+        for (let i = -origin; i < Math.min(mixedDepth - origin, strip.length); i++) {
           const pixel = strip[i];
           if (!mayMix(pixel) || conflicts(pixel, p)) return;
           // Disallow isolated lookalikes, allowing 1px lateral steps on diagonal outlines.
           const c = rgb(pixel);
           const supported = [-1, 1].some(side => [-1, 0, 1].some(step => {
-            const n = ray(i + 1 + step, side);
-            return visible(n) && !coreAt(n) && maxDelta(c, rgb(n)) <= 14/255;
+            const n = ray(origin + i + 1 + step, side);
+            return visible(n) && maxDelta(c, rgb(n)) <= 14/255;
           }));
           if (!supported) return;
-          writeEdge(pixel, p, weights[i]);
+          writeEdge(pixel, ray(origin), weights[i]);
         }
         return; // the outside endpoint is never written
       }

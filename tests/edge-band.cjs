@@ -39,6 +39,41 @@ const select = (kernel, frame, edgeExpand, extra = {}) =>
 const get = (frame, result, x, y = 30) => result.weights[y * frame.width + x];
 const row = (frame, result, size, y = 30) => Array.from({ length: size }, (_, i) => get(frame, result, frame.edgeAt(y) + i, y));
 
+function steppedDiagonal() {
+  const width = 84, height = 46, data = new Uint8ClampedArray(width * height * 4);
+  const face = [186, 203, 213], floor = [17, 20, 26];
+  const edgeAt = y => 40 + Math.floor((y - 23) * .75);
+  const transition = [.87, .69, .46, .22];
+  for (let y = 5; y < height - 5; y++) for (let x = 5; x < width - 5; x++) {
+    const d = x - edgeAt(y);
+    const t = d < 0 ? 1 : transition[d] ?? 0;
+    data.set([...face.map((c, i) => Math.round(floor[i] + t * (c - floor[i]))), 255], 4 * (y * width + x));
+  }
+  return { width, height, data, edgeAt };
+}
+
+function checkToleranceIncrease(kernel, label) {
+  const frame = steppedDiagonal();
+  const target = 0xbacbd5, seeds = [{ x: 15, y: 23, target }];
+  const pick = tolerance => select(kernel, frame, 5, { target, seeds, tolerance });
+  const low = pick(65), high = pick(113);
+  let lost = 0, outside = 0;
+  for (let y = 5; y < frame.height - 5; y++) {
+    for (let d = 0; d < 4; d++) {
+      const x = frame.edgeAt(y) + d;
+      if (get(frame, low, x, y) && !get(frame, high, x, y)) lost++;
+    }
+    for (let x = frame.edgeAt(y) + 4; x < frame.width; x++) outside += Number(!!get(frame, high, x, y));
+  }
+  console.log(label + ' diagonal 65 → 113:', low.count, '→', high.count, '| row y=9:',
+    row(frame, low, 5, 9).join('/'), '→', row(frame, high, 5, 9).join('/'), '| lost / outside:', lost, '/', outside);
+  assert.ok(get(frame, low, frame.edgeAt(9) + 3, 9) > 0, label + ': thin diagonal lip is recovered in the lower tolerance');
+  assert.ok(high.count >= low.count);
+  assert.equal(lost, 0, label + ': increasing tolerance cannot drop confirmed transition pixels');
+  assert.equal(outside, 0, label + ': neighbor stays unselected');
+  return high.weights;
+}
+
 function check(kernel, label) {
   const three = select(kernel, narrowPlate, 3);
   const [a, b, c] = row(narrowPlate, three, 3);
@@ -83,7 +118,7 @@ function check(kernel, label) {
   console.log(label + ' 2px → 5px:', two.count, '→', five.count, '| weights:',
     row(widePlate, two, 5).join('/'), '→', row(widePlate, five, 5).join('/'),
     '| extra mixed / spill:', extra, '/', spills);
-  return [three.weights, five.weights];
+  return [three.weights, five.weights, checkToleranceIncrease(kernel, label)];
 }
 const files = ['js/color-range-recolor.js', 'js/desktop/color-range-recolor.js'];
 const kernels = files.map(file => load(resolve(__dirname, '..', file)));
@@ -169,6 +204,55 @@ async function checkPage(page, screenshotPath, saveRoundTrip) {
   return { two, five };
 }
 
+async function checkToleranceSlider(page) {
+  const { width, height, data, edgeAt } = steppedDiagonal();
+  const y = 9, edge = edgeAt(y);
+  const png = await page.evaluate(({ width, height, pixels }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d').putImageData(new ImageData(Uint8ClampedArray.from(pixels), width, height), 0, 0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }, { width, height, pixels: Array.from(data) });
+  await page.locator('#fileInput').setInputFiles({
+    name: 'synthetic-stepped-diagonal.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64')
+  });
+  await page.waitForFunction(() => __paint.state.name === 'synthetic-stepped-diagonal.png' &&
+    __paint.state.srcData && !__paint.state.processing);
+  await page.locator('[data-workflow="recolor"]').first().click();
+  const panel = page.locator('#recolorAdvanced');
+  if (!await panel.evaluate(el => el.open)) await panel.locator('summary').click();
+  await page.locator('#recolorEdgeExpand').selectOption('5');
+  const set = value => page.locator('#recolorTolerance').evaluate((el, value) => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  await set(65);
+  const point = await page.evaluate(() => {
+    const s = __paint.state, rect = document.querySelector('#view').getBoundingClientRect();
+    return [rect.left + s.panX + 15.5 * s.zoom, rect.top + s.panY + 23.5 * s.zoom];
+  });
+  await page.mouse.click(...point);
+  const read = async value => {
+    await page.waitForFunction(value => {
+      const r = __paint.recolor.state();
+      return r.tolerance === value && r.count > 0 && !r.maskPending;
+    }, value);
+    return page.evaluate(({ width, edge, y }) => {
+      const w = __paint.state.recolor.weights;
+      return Array.from(w.slice(y * width + edge, y * width + edge + 5));
+    }, { width, edge, y });
+  };
+  const low = await read(65);
+  await set(113);
+  const high = await read(113);
+  assert.deepEqual(low, [255, 255, 117, 81, 0]);
+  assert.deepEqual(high, [255, 255, 255, 81, 0]);
+  await set(65);
+  assert.deepEqual(await read(65), low);
+  return { low, high };
+}
+
 async function browser() {
   const { chromium } = require('playwright');
   const { pathToFileURL } = require('node:url');
@@ -181,6 +265,8 @@ async function browser() {
     page.on('request', request => { if (/^https?:/.test(request.url())) external.push(request.url()); });
     await page.goto(pathToFileURL(resolve(__dirname, '../index.html')).href);
     const stats = await checkPage(page, process.env.PAINT_EDGE_SCREENSHOT, true);
+    const slider = await checkToleranceSlider(page);
+    console.log('PASS file:// slider 65 → 113 → 65:', JSON.stringify(slider));
     assert.deepEqual(external, []);
     assert.deepEqual(errors, []);
     console.log('PASS file:// edge depth, saved 5px, legacy 2px, no external requests:', JSON.stringify(stats));
@@ -189,4 +275,4 @@ async function browser() {
 
 if (require.main === module && process.argv.includes('--browser'))
   browser().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { checkPage };
+module.exports = { checkPage, checkToleranceSlider };
