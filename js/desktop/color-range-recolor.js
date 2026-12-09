@@ -7762,6 +7762,17 @@
     return Math.max(swatchY * .28, mapped + swatchY * .28 * shade * shade);
   }
 
+  // When taking a black material to a much brighter paint, the photo’s
+  // tiny light differences (and its per-face references) can divide one
+  // coat into several apparent colours. Roll those differences into a
+  // narrow sRGB lightness interval around the chosen paint, without
+  // losing the ordering of its light and shade.
+  function balanceDarkCoat(mappedY, swatchTone, strength) {
+    const delta = encodeSrgb(mappedY) - swatchTone;
+    const softLimit = 17 / (20 + Math.abs(delta));
+    return decodeSrgb(swatchTone + delta * (1 - strength + strength * softLimit));
+  }
+
   function smoothPaintLuminance(src, W, H, p, k, measured, readSurface, steps, region) {
     const x = p % W, y = p / W | 0;
     if (!x || x === W - 1 || !y || y === H - 1 || readSurface(p) !== 255) return measured;
@@ -7904,6 +7915,13 @@
     const tintBase = !paint && opts.tintBase, captureTint = !paint && opts.captureTint;
     let tintIndex = 0;
     const paintY = paintLuminance(replaceRgb.r, replaceRgb.g, replaceRgb.b);
+    const sourcePeak = Math.max(targetRgb.r, targetRgb.g, targetRgb.b);
+    const sourceChroma = sourcePeak - Math.min(targetRgb.r, targetRgb.g, targetRgb.b);
+    const sourceSwatchY = finish ? paintLuminance(targetRgb.r, targetRgb.g, targetRgb.b) : 0;
+    const darkCoatStrength = finish && sourceChroma <= 24 && sourcePeak < 76
+      ? clamp((76 - sourcePeak) / 24, 0, 1) *
+        clamp((paintY / Math.max(sourceSwatchY, linearSrgb[16]) - 2.5) / 3.5, 0, 1) : 0;
+    const swatchTone = darkCoatStrength ? encodeSrgb(paintY) : 0;
     const paintR = linearSrgb[replaceRgb.r], paintG = linearSrgb[replaceRgb.g], paintB = linearSrgb[replaceRgb.b];
     const chromaRoom = Math.max(paintR, paintG, paintB) - paintY;
     const targetHsl = rgbToHsl(targetRgb.r, targetRgb.g, targetRgb.b, { h: 0, s: 0, l: 0 });
@@ -8010,7 +8028,12 @@
             const quietY = finish && wi === 255 && front === k && rimY === referenceY
               ? smoothPaintLuminance(original, W, H, p, k, observedY, paintSurface, lightSteps, opts.regionMask) : observedY;
             const mappedY = finish ? finishPaintTone(quietY, rimY, paintY, photo) : paintLinearTone(observedY, rimY, paintY, photo);
-            const paintedY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
+            const basePaintY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
+            // A pale highlight or separately appended light panel should
+            // not inherit the leveling of the sampled black material.
+            const localBalance = darkCoatStrength && darkCoatStrength *
+              clamp((linearSrgb[122] - observedY) / (linearSrgb[122] - linearSrgb[90]), 0, 1);
+            const paintedY = localBalance ? balanceDarkCoat(basePaintY, swatchTone, localBalance) : basePaintY;
             // Keep the swatch tint until a channel runs out of headroom, then
             // move towards neutral at the same luminance rather than clip channels.
             const scale = paintY ? Math.min(paintedY / paintY, chromaRoom > 0 ? (1 - paintedY) / chromaRoom : Infinity) : 0;
