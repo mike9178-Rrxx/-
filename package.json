@@ -4,7 +4,7 @@
   "name": "gundam-paint-lab",
   "private": true,
   "scripts": {
-    "test": "node tests/regression.cjs && node tests/ui-smoke.cjs",
+    "test": "node tests/regression.cjs && node tests/recolor-thresholds.cjs && node tests/selection-accuracy.cjs && node tests/ui-smoke.cjs",
     "test:parity": "node tests/desktop-web-parity.cjs"
   },
   "version": "0.1.11"

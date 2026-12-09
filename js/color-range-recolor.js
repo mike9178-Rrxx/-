@@ -20,8 +20,21 @@
 
   const clamp = function (v, a, b) { return v < a ? a : (v > b ? b : v); };
 
+  const MAX_TOLERANCE = 500;
   function toleranceFraction(value, fallback) {
-    return (value == null || !Number.isFinite(+value) ? fallback : clamp(+value, 0, 100)) / 100;
+    const t = clamp(value == null || !Number.isFinite(+value) ? fallback : +value, 0, MAX_TOLERANCE) / 100;
+    if (t <= 1) return t;
+    const u = (t - 1) / 4;
+    return 1 + 4 * u * (1.3 - .3 * u);
+  }
+
+  function hueToleranceRange(t) {
+    return t <= 1 ? .018 + .18 * t : .198 + .302 * ((t - 1) / 4);
+  }
+
+  function extendedToneLimit(light, coverage) {
+    return light <= 1 ? 8 + 99 * light + 14 * coverage :
+      107 + 14 * coverage + (148 - 14 * coverage) * Math.pow((light - 1) / 4, 1.4);
   }
 
   // Color Range Selection 的连通域清理缓冲区（按图像尺寸复用）
@@ -135,7 +148,7 @@
     }
     const src = imageData && imageData.data ? imageData.data : imageData;
     const target = toRgb(opts.target);
-    const tolerance = clamp(opts.tolerance == null ? 40 : +opts.tolerance, 0, 100);
+    const tolerance = clamp(opts.tolerance == null ? 40 : +opts.tolerance, 0, MAX_TOLERANCE);
     const coverage = clamp(opts.coverage == null ? 70 : +opts.coverage, 0, 100);
     const restrict = !!opts.restrict;
     const regionMask = opts.regionMask || null;
@@ -153,7 +166,7 @@
     const targetL = targetHsl.l;
 
     // Tolerance 0 时仍然接受轻微噪点；100 时接近全图。
-    const hueTol = 0.018 + 0.18 * toleranceFraction(opts.hueTolerance, tolerance);
+    const hueTol = hueToleranceRange(toleranceFraction(opts.hueTolerance, tolerance));
     const satTol = 0.03 + 0.56 * toleranceFraction(opts.satTolerance, tolerance);
     const desatTol = satTol * 2.2;       // 高光会让颜色变淡，允许更大的降饱和
     // 覆盖力度通过“局部生长 + 小洞填补”实现，而不是全局放大颜色阈值，
@@ -1615,7 +1628,7 @@
 
   // Auxiliary evidence only: neither sampling nor paint/texture reads these values.
   // Cache on demand, so a small pick does not require denoising the entire image.
-  function selectionEvidence(src,W,H,allowed,edgeLimit,edgeChromaLimit,stitchGaps,storage) {
+  function selectionEvidence(src,W,H,allowed,edgeLimit,edgeChromaLimit,stitchGaps,storage,precise = false) {
     let smooth = null;
     const EvidenceMap = stitchGaps ? PixelTiles : RasterRuns;
     const edges = new EvidenceMap(Uint8Array, W, H, storage);
@@ -1691,7 +1704,11 @@
           const step = (e + f + g - b - c - d) / 3;
           const leftNoise = Math.max(b, c, d) - Math.min(b, c, d);
           const rightNoise = Math.max(e, f, g) - Math.min(e, f, g);
-          if (step * jump > 0 && Math.abs(step) >= 3 && Math.abs(step) > Math.max(leftNoise, rightNoise) * 1.35 + .5) {
+          // At low luminance a 1/2-level quantized ramp can mimic a seam on
+          // every ray. Subtract its flank slope before counting step evidence.
+          const stepSignal = precise ? step - .75 * (d - b + g - e) : step;
+          if (stepSignal * jump > 0 && Math.abs(stepSignal) >= 3 &&
+              Math.abs(stepSignal) > Math.max(leftNoise, rightNoise) * 1.35 + .5) {
             if (++stepVotes >= 4) return true;
           }
         }
@@ -1853,11 +1870,12 @@
     const autoEdgeBand = !wide && opts.autoEdgeBand === true;
     const allowGradualShading = !wide && opts.allowGradualShading === true;
     const localBoundaryModel = !wide && opts.localBoundaryModel === true;
+    const precise = localBoundaryModel && opts.preciseSelection === true && opts.structureAware !== false;
     const autoEdgeDepth = clamp(Math.round(Math.min(W, H) / 900), 1, 3);
     opts = Object.assign({}, opts, { restrict: scope === 'region' || scope === 'local' && !!opts.restrict });
     const src = imageData && imageData.data ? imageData.data : imageData;
     const target = toRgb(opts.target);
-    const tolerance = clamp(opts.tolerance == null ? 40 : +opts.tolerance, 0, 100);
+    const tolerance = clamp(opts.tolerance == null ? 40 : +opts.tolerance, 0, MAX_TOLERANCE);
     const coverage = clamp(opts.coverage == null ? 70 : +opts.coverage, 0, 100);
     const region = opts.regionMask;
     const exclusion = opts.exclusionMask;
@@ -1956,11 +1974,11 @@
     const sat = toleranceFraction(opts.satTolerance, tolerance);
     const hue = toleranceFraction(opts.hueTolerance, tolerance);
     // Three linked sliders are the legacy control, including when explicitly supplied.
-    const linked = tolerance / 100;
+    const linked = toleranceFraction(tolerance, 40);
     const independent = light !== linked || sat !== linked || hue !== linked;
     const c = coverage / 100;
     const sampleY = luminance(target.r, target.g, target.b);
-    const tonalLimit = 8 + 99 * light + 14 * c;
+    const tonalLimit = extendedToneLimit(light, c);
     const chromaLimit = 5 + 75 * sat;
     // canCross tests the luminance jump and the opponent-channel step separately.
     const edgeLimit = 7 + 58 * light;
@@ -2012,7 +2030,7 @@
 
     // Structural contours are not relaxed by an unusually wide color slider.
     function trustedChannel(value) {
-      return Math.min(value, .4) + (independent ? Math.max(0, value - .4) / 3 : 0);
+      return Math.min(value, .4) + (independent || value > 1 ? Math.max(0, value - .4) / 3 : 0);
     }
     const trustedLight = trustedChannel(light), trustedC = Math.min(c, .7);
     const trustedSat = trustedChannel(sat), trustedHue = trustedChannel(hue);
@@ -2026,7 +2044,7 @@
     const seamTone = 7 + 58 * Math.min(light, .4);
     const seamChroma = 5 + 32 * Math.min(hue, .4);
     const evidence = opts.structureAware !== false && (independent || Math.max(light, sat, hue) >= .1)
-      ? selectionEvidence(src, W, H, readable, seamTone, seamChroma, !wide, storage) : null;
+      ? selectionEvidence(src, W, H, readable, seamTone, seamChroma, !wide, storage, precise) : null;
     const autoScope = !wide && opts.structureAware !== false && !opts.restrict && !opts.coreWeights;
     const field = !wide && evidence && !opts.restrict
       ? yield* learnBorderField(src, W, H, alphaMin, storage, autoScope && localBoundaryModel) : null;
@@ -2243,7 +2261,7 @@
     const pathDepth = localBoundaryModel && autoScope && evidence ? new PixelTiles(Uint16Array, W, H, storage) : null;
     const traceParent = opts.debugTrace ? new PixelTiles(Uint32Array, W, H, storage) : null;
     const frontier = new PixelQueue(N, storage);
-    const separateScopes = !wide && seedCount > 1;
+    const separateScopes = precise || !wide && seedCount > 1;
     const scopeMask = separateScopes ? new PixelTiles(Uint8Array, W, H, storage) : null;
     const scopeCoreUnion = separateScopes ? storage.array(Uint8Array, N) : null;
     let scopeHolesUnion = null;
@@ -2765,7 +2783,7 @@
     // A specular strip can divide one connected shaft into two selected rails.
     // Prove paint on both sides of every run before restoring it. This pass
     // never supplies an entrance for another flood or extends the silhouette.
-    function* repairScopeStructure(written, start, limits) {
+    function* repairScopeStructure(written, start, limits, eligibleRepair) {
       if (written < 20) return written;
       sourceScope ||= new ScratchMap(Uint8Array, W, H, storage);
       for (let i = 0; i < written; i++) {
@@ -2789,7 +2807,7 @@
           const q = at(x + d * dx, y + d * dy);
           if (q < 0) return 0;
           if (marked(q)) { width = d - 1; break; }
-          if (!repairAllowed(q, sourceScope)) return 0;
+          if (!repairAllowed(q, sourceScope) || eligibleRepair && !eligibleRepair(q, q - stride)) return 0;
         }
         if (width < 2) return 0;
         const q = p + (width + 1) * stride;
@@ -2899,7 +2917,7 @@
       const refChroma = Math.max(ref.r, ref.g, ref.b) - Math.min(ref.r, ref.g, ref.b);
       // A wide search can start a new component without ever crossing its seam.
       // Distance to the sampled pigment ray discounts changes in pigment strength.
-      const checkHue = (hue < sat || independent && hue === 0) && refChroma >= 8;
+      const checkHue = !precise && (hue < sat || independent && hue === 0) && refChroma >= 8;
       const hueBand = (5 + 75 * hue) * (Math.abs(refRG) + Math.abs(refBG));
       const weakTint = refChroma <= Math.max(25, refY * .22);
       // The ordinary colour window on dim, weakly tinted paint can include a
@@ -2916,6 +2934,35 @@
       const relativeBand = (.04 + .075 * (independent ? sat : trustedSat) + .03 * clamp((144 - refSum) / 56, 0, 1)) * chromaConfidence(refSum);
       const neighborBand = .04 + .10 * (independent ? hue : trustedHue);
       const shadeAllowance = independent ? Math.min(1, light / .4) : 1;
+      const preciseHue = precise ? rgbToHsl(ref.r, ref.g, ref.b).h : 0;
+      const preciseHueLimit = hueToleranceRange(hue);
+      // Give a continuous shade path more headroom, but keep its ceiling tied
+      // to the slider. The allowance vanishes at 0 and rejoins the curve at 100.
+      const shadeExtra = allowGradualShading && light < 1 ? Math.min(86 * light, 68 * (1 - light)) : 0;
+      function preciseCandidate(p, y, rg, bg, limits, confidence, fromY, travel) {
+        if (!allowed(p) || opts.coreWeights && !opts.coreWeights[p]) return false;
+        const difference = Math.abs(y - refY), tonal = limits.tonal * confidence;
+        if (difference > tonal && (fromY == null || Math.abs(fromY - y) > Math.min(8, limits.edge * .5) ||
+            Math.max(difference, travel) > tonal + shadeExtra * confidence)) return false;
+        const span = Math.max(0, rg, bg) - Math.min(0, rg, bg);
+        if (refChroma >= 8 && span >= 5 && preciseHueLimit < .5) {
+          const k = 4 * p;
+          const dh = Math.abs(rgbToHsl(src[k], src[k + 1], src[k + 2], hsl).h - preciseHue);
+          if (Math.min(dh, 1 - dh) > preciseHueLimit) return false;
+        }
+        // Multiplicative shadow lowers the pigment signal with luminance;
+        // additive highlights keep that signal unchanged. Keep either on the
+        // same seed pigment, without letting many tiny steps shift the hue.
+        const scale = (y + 8) / (refY + 8);
+        const signal = Math.min(Math.max(Math.abs(rg - refRG), Math.abs(bg - refBG)),
+          Math.max(Math.abs(rg - refRG * scale), Math.abs(bg - refBG * scale)));
+        return signal <= limits.chroma * confidence;
+      }
+      function preciseRepair(p, anchor) {
+        if (anchor != null && evidence?.boundary(anchor, p)) return false;
+        const k = 4 * p;
+        return preciseCandidate(p, sourceLevel(p), src[k] - src[k+1], src[k+2] - src[k+1], requestedLimits, 1);
+      }
       // A specular highlight adds light while retaining the tint direction.
       const referenceChroma2 = refRG * refRG + refBG * refBG;
       const quantizationMargin = 3 * Math.sqrt(referenceChroma2);
@@ -3064,6 +3111,7 @@
         return false;
       }
       function canCross(p, py, prg, pbg, q, qy, qrg, qbg, limits, wholePart, growing = false) {
+        if (precise && !wholePart && evidence?.boundary(p, q)) return false;
         if (checkHue && !matchesSeedHue(qrg, qbg, 1)) return false;
         const chromaStep=Math.max(Math.abs(qrg-prg),Math.abs(qbg-pbg));
         if (chromaStep > limits.edgeChroma && (!growing || chromaStep > limits.edgeChroma*1.8 ||
@@ -3203,7 +3251,7 @@
         // Keep a clipped highlight attached to the clicked pixel. The sampler
         // has already verified a short monotonic path to this nearby source
         // sample, so it can support the first flood without moving its origin.
-        if (reflectionAnchor) {
+        if (!precise && reflectionAnchor) {
           const sx = start % W, sy = start / W | 0;
           const ax = reflectionAnchor.x | 0, ay = reflectionAnchor.y | 0;
           const distance = Math.max(Math.abs(ax - sx), Math.abs(ay - sy));
@@ -3234,8 +3282,10 @@
             const qy = luminance(src[j], src[j + 1], src[j + 2]);
             const qrg = src[j] - src[j + 1], qbg = src[j + 2] - src[j + 1];
             const relative = Math.max(Math.abs(qrg - refRG), Math.abs(qbg - refBG)) > limits.chroma * confidence;
-            let candidate = eligible(q, qy, qrg, qbg, relative, confidence, limits);
-            if (!candidate && allowGradualShading && evidence && allowed(q) && !evidence.boundary(p, q) &&
+            const travel = precise && pathTone ? pathTone.get(p) + Math.abs(qy - py) : 0;
+            let candidate = precise ? preciseCandidate(q, qy, qrg, qbg, limits, confidence, pathTone ? py : null, travel) :
+              eligible(q, qy, qrg, qbg, relative, confidence, limits);
+            if (!precise && !candidate && allowGradualShading && evidence && allowed(q) && !evidence.boundary(p, q) &&
                 Math.abs(qy - py) <= limits.edge * .65 &&
                 Math.max(Math.abs(qrg - prg), Math.abs(qbg - pbg)) <= limits.edgeChroma * .9) {
               // Permit a bounded, smooth shade ramp to continue past the
@@ -3274,7 +3324,7 @@
                 !silhouetteAhead && drift <= driftLimit && Math.abs(qy - refY) <= driftLimit;
             }
             if (!candidate) continue;
-            if (relative) {
+            if (!precise && relative) {
               const parentSum = 3 * src[k + 1] + prg + pbg;
               const nextSum = 3 * src[j + 1] + qrg + qbg;
               if (!hasChromaSignal(parentSum, prg, pbg) ||
@@ -3288,7 +3338,7 @@
             if (pathDepth) pathDepth.set(q, Math.min(65535, pathDepth.get(p) + 1));
             frontier.set(written++, q);
           }
-          if (p===start && confidence===1 && !reflectionAnchor && !wholePart) {
+          if (!precise && p===start && confidence===1 && !reflectionAnchor && !wholePart) {
             const q=inwardSeedNeighbor(start,limits,written===1);
             if(q>=0) {
               visited.set(q,stamp);
@@ -3644,6 +3694,7 @@
         function linksAcross(p, q, reconstruct) {
           const k = 4 * p, j = 4 * q;
           const py = sourceTone(p), qy = sourceTone(q);
+          if (precise) return !evidence.boundary(p,q) && !crossesSoftBoundary(p,q,py,qy);
           if (reconstruct) {
             // Reconstructing the rim can reach a tiny neighbouring facet with
             // no erosion-resistant interior of its own. A steep step spread
@@ -3667,7 +3718,7 @@
         }
         let clipped = false;
         if (autoScope) {
-          if (localBoundaryModel && allowGradualShading && evidence && !wholePart && trustedLight >= .28) {
+          if (!precise && localBoundaryModel && allowGradualShading && evidence && !wholePart && trustedLight >= .28) {
             written = yield* extendPigmentRamp(written, trustedLimits);
           }
           const provisional = written;
@@ -3711,33 +3762,44 @@
         const begin = range < 0 ? 0 : ranges[range], end = range < 0 ? starts.length : ranges[range + 1];
         for (let i = begin; i < end; i++) {
           if (++work % 4096 === 0) yield;
-          const start = range < 0 ? starts[i] : i;
+          let start = range < 0 ? starts[i] : i;
           if (range >= 0 && (!allowed(start) || opts.coreWeights && !opts.coreWeights[start] && !seedEntryAnchors.has(start))) continue;
           if (wide && weightAt(start)) continue;
           const wholePart = !wide && wholePartSeeds.has(start);
           const k = start * 4, y = luminance(src[k], src[k + 1], src[k + 2]);
           const rg = src[k] - src[k + 1], bg = src[k + 2] - src[k + 1];
           const chromaDistance = Math.max(Math.abs(rg - refRG), Math.abs(bg - refBG));
-          const startMatches = eligible(start, y, rg, bg, chromaDistance > requestedLimits.chroma, 1, requestedLimits);
+          const startMatches = precise ? preciseCandidate(start,y,rg,bg,requestedLimits,1) :
+            eligible(start, y, rg, bg, chromaDistance > requestedLimits.chroma, 1, requestedLimits);
           const sampleAnchor = seedEntryAnchors.get(start);
           let reflectionStart = false;
-          if (sampleAnchor && (!startMatches || strokeTipStarts.has(start))) {
+          if (sampleAnchor && (!startMatches || !precise && strokeTipStarts.has(start))) {
             const ax = sampleAnchor.x | 0, ay = sampleAnchor.y | 0;
             if (ax >= 0 && ay >= 0 && ax < W && ay < H &&
                 Math.abs(ax - (start % W)) + Math.abs(ay - (start / W | 0)) <= 6) {
               const ap = ay * W + ax, ak = ap * 4;
               const ayTone = luminance(src[ak], src[ak + 1], src[ak + 2]);
               const arg = src[ak] - src[ak + 1], abg = src[ak + 2] - src[ak + 1];
-              reflectionStart = allowed(start) && allowed(ap) &&
-                eligible(ap, ayTone, arg, abg,
-                  Math.max(Math.abs(arg - refRG), Math.abs(abg - refBG)) > requestedLimits.chroma,
-                  1, requestedLimits);
+              if (precise) {
+                // The sampler proved a nearby paint reference for this reflected
+                // click. Begin on the verified paint, not through the blown-out
+                // path, so pixels rejected by the envelope do not become seeds.
+                if (allowed(start) && preciseCandidate(ap, ayTone, arg, abg, requestedLimits, 1)) {
+                  start = ap;
+                  reflectionStart = true;
+                }
+              } else {
+                reflectionStart = allowed(start) && allowed(ap) &&
+                  eligible(ap, ayTone, arg, abg,
+                    Math.max(Math.abs(arg - refRG), Math.abs(abg - refBG)) > requestedLimits.chroma,
+                    1, requestedLimits);
+              }
             }
           }
           if (!startMatches && !reflectionStart) continue;
           if (separateScopes && rejected) rejected.clear();
           let scope;
-          if (widerThanTrusted && autoScope &&
+          if (!precise && widerThanTrusted && autoScope &&
               eligible(start, y, rg, bg, chromaDistance > trustedLimits.chroma, 1, trustedLimits)) {
             // Check the same source at ordinary confidence first. A previously
             // evidenced narrow bridge or runaway backdrop is a fence, not a
@@ -3753,10 +3815,10 @@
             expansionFence = null;
           }
           let { written } = scope;
-          if (localBoundaryModel && !opts.coreWeights && !wholePart && !scope.clipped) {
+          if (!precise && localBoundaryModel && !opts.coreWeights && !wholePart && !scope.clipped) {
             written = yield* extendThinStroke(start, written, trustedLimits);
           }
-          if (autoScope && evidence && allowGradualShading && localBoundaryModel && !wholePart && trustedLight >= .28) {
+          if (!precise && autoScope && evidence && allowGradualShading && localBoundaryModel && !wholePart && trustedLight >= .28) {
             if (!scope.clipped) written = yield* extendSmallFold(start, written, trustedLimits);
             written = yield* finishContinuousShade(start, written, trustedLimits);
           }
@@ -3770,11 +3832,12 @@
             ownerTargets.push(ref);
             diagnostics.componentCount++;
           }
-          if (!scope.clipped && evidence && !opts.coreWeights && trustedLight >= .28 && refChroma >= 24 && refY >= 65) {
+          if (!precise && !scope.clipped && evidence && !opts.coreWeights && trustedLight >= .28 && refChroma >= 24 && refY >= 65) {
             yield* collectReflections(written, requestedLimits, owner);
           }
-          if (evidence && !opts.coreWeights && trustedLight >= .2 && opts.repairStructure !== false) {
-            written = yield* repairScopeStructure(written, start, trustedLimits);
+          if (evidence && !opts.coreWeights && (precise || trustedLight >= .2) && opts.repairStructure !== false) {
+            written = yield* repairScopeStructure(written, start, precise ? requestedLimits : trustedLimits,
+              precise ? preciseRepair : null);
           }
           function join(p, weight) {
             if (weightAt(p)) setWeight(p, Math.max(weightAt(p), weight));
@@ -3787,7 +3850,7 @@
           for (let i = 0; i < written; i++) {
             if (++work % 4096 === 0) yield;
             const p = frontier.get(i);
-            join(p, 255);
+            if (!precise) join(p, 255);
             if (separateScopes) {
               scopeMask.set(p, 255);
               scopeCoreUnion[p] = 255;
@@ -3796,16 +3859,42 @@
           if (separateScopes) {
             // Repair each confirmed surface before joining any repaired pixels.
             // Separate picks must not jointly fill a gap neither could fill alone.
-            const scopeAllowed = p => repairAllowed(p, scopeMask);
+            const scopeAllowed = p => repairAllowed(p, scopeMask) && (!precise || scopeMask.get(p) || preciseRepair(p));
+            // A previous seed has no say in another seed's topology or weights.
+            const scopeOwners = precise ? { get: () => owner } : owners;
             const holes = opts.fillHoles === false ? [] : yield* findEnclosedHoles(src, W, H,
-              scopeMask, frontier, written, owners, () => 1, scopeAllowed, evidence && evidence.boundary, storage);
+              scopeMask, frontier, written, scopeOwners, () => 1, scopeAllowed, evidence && evidence.boundary, storage);
+            let scopeCount = written;
             if (holes.length && !scopeHolesUnion) scopeHolesUnion = new PixelTiles(Uint8Array, W, H, storage);
             for (let i = 0; i < holes.length; i += 2) {
               const p = holes[i];
               scopeMask.set(p, 255);
               scopeHolesUnion.set(p, 255);
               if (stages) stages.holes[p] = 255;
-              join(p, 255);
+              if (precise) frontier.set(scopeCount++, p);
+              else join(p, 255);
+            }
+            if (precise) {
+              // Smooth coverage of the already admitted surface. Contour
+              // smoothing cannot invent a new pixel or reconnect a rejected edge.
+              const contour = evidence && opts.antialias !== false ? yield* refineContourCoverage(src, W, H,
+                scopeMask, frontier.first(scopeCount), scopeOwners, readable, () => false,
+                null, storage, localBoundaryModel, null, null, tonalLimit, true) : null;
+              const read = contour ? pixelReader(contour.weights) : p => scopeMask.get(p);
+              const sample = contour?.edgeSamples && pixelReader(contour.edgeSamples);
+              for (let i = 0; i < scopeCount; i++) {
+                if (++work % 4096 === 0) yield;
+                const p = frontier.get(i), w = read(p);
+                if (!w || w <= weightAt(p)) continue;
+                if (sample && sample(p)) {
+                  result.edgeSamples ||= storage.array(Uint32Array, N);
+                  result.edgeSamples[p] = sample(p);
+                } else if (result.edgeSamples) result.edgeSamples[p] = 0;
+                join(p, w);
+              }
+              if (contour?.weights !== scopeMask) contour?.weights.clear();
+              contour?.edgeSamples?.clear();
+              result.contourCount = (result.contourCount || 0) + (contour?.changed || 0);
             }
             if (opts.edgeExpand > 0 || autoEdgeBand) {
               const recovered = yield* recoverEdges(src, W, H, scopeMask, Object.assign({}, opts, {
@@ -3817,9 +3906,11 @@
                 if (++work % 4096 === 0) yield;
                 const p = recovered.added[i];
                 const weight = recovered.weights.get(p), sample = recovered.edgeSamples?.get(p);
-                if (weight > weightAt(p) && sample) {
-                  result.edgeSamples ||= storage.array(Uint32Array, N);
-                  result.edgeSamples[p] = sample;
+                if (weight > weightAt(p)) {
+                  if (sample) {
+                    result.edgeSamples ||= storage.array(Uint32Array, N);
+                    result.edgeSamples[p] = sample;
+                  } else if (precise && result.edgeSamples) result.edgeSamples[p] = 0;
                 }
                 join(p, weight);
               }
@@ -3890,7 +3981,7 @@
       stages.repaired = weights;
       result.stages = stages;
     }
-    if (evidence && tail && opts.antialias !== false) {
+    if (!precise && evidence && tail && opts.antialias !== false) {
       let seedPaint = null;
       if (localBoundaryModel && allowGradualShading && !wholePartSeeds.size) {
         seedPaint = ownerTargets.map(ref => {
@@ -3926,7 +4017,7 @@
       measurePixel(p);
       result.reflectionCount = (result.reflectionCount || 0) + 1;
     }
-    if (localBoundaryModel && evidence && opts.fillHoles !== false && opts.antialias !== false &&
+    if (!precise && localBoundaryModel && evidence && opts.fillHoles !== false && opts.antialias !== false &&
         (result.contourCount || result.reflectionCount) && tail > result.coreCount) {
       // The late passes can close a previously open gap. Inspect their
       // neighbourhood once, with all writes deferred until classification ends.
@@ -3945,7 +4036,7 @@
     // Only the measured foreground endpoint can authorize a mixed pixel.
     // Fractional writes happen after every flood and repair, so neither a
     // Shift union nor a repaired rim can relay this coverage onto the floor.
-    if (trust && photo.edgePixels && tail && opts.antialias!==false) {
+    if (!precise && trust && photo.edgePixels && tail && opts.antialias!==false) {
       const originalAt=pixelReader(result.coreWeights);
       for(let i=0;i<photo.edgePixels.length;i++) {
         if (++work%4096===0) yield;
@@ -4085,7 +4176,7 @@
     return (weight << 24) | packRGB(src[k], src[k + 1], src[k + 2]);
   }
 
-  function* refineContourCoverage(src, W, H, core, pixels, owners, allowed, canAdd, edgeSamples, storage, localBoundaryModel, photoExterior, seedPaint, tonalLimit) {
+  function* refineContourCoverage(src, W, H, core, pixels, owners, allowed, canAdd, edgeSamples, storage, localBoundaryModel, photoExterior, seedPaint, tonalLimit, keepFootprint = false) {
     const coreAt = pixelReader(core);
     const dirs = cardinalDirections;
     const at = (x, y) => x < 0 || y < 0 || x >= W || y >= H ? -1 : y * W + x;
@@ -4646,7 +4737,7 @@
     }
 
     function write(p, weight, anchor, foreground) {
-      if (weight === coreAt(p)) return;
+      if (weight === coreAt(p) || keepFootprint && !coreAt(p)) return;
       if (!softened) {
         softened = copyWeightMap(core, storage);
         softenedAt = pixelReader(softened);

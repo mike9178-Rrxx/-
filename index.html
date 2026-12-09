@@ -212,6 +212,8 @@
           <div class="pick-controls">
             <button type="button" id="recolorModePick" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5 5 5 M15 4l2-2 5 5-2 2 M14 6 4 16l-1 5 5-1L18 10"/></svg><span>取色</span></button>
             <button type="button" id="recolorAppendBtn" aria-pressed="false" title="点击漏选的漆面，也可按住 Shift 点击" hidden>＋ 加到选区</button>
+            <button type="button" id="recolorClearPoints" title="只保留最初的取色点，不影响已应用的漆色" hidden>清除追加点</button>
+            <button type="button" id="recolorShowMask" aria-pressed="true" title="在原图上显示蓝色选区，不应用漆色" hidden>选区高亮</button>
             <button type="button" id="recolorSubtractBtn" aria-pressed="false" title="点击误选的零件，查看准备减去的范围" hidden>− 从选区减去</button>
             <button class="pen-act" type="button" id="recolorRepairBtnBar" aria-pressed="false" disabled>修正选区</button>
             <button class="pen-act" type="button" id="recolorAppliedRepair" aria-pressed="false" hidden>修正这次换漆</button>
@@ -224,7 +226,7 @@
             <button class="pen-act" type="button" id="useArmorRange" title="将当前或刚应用的装甲范围交给喷笔" disabled>用此选区涂装</button>
           </div>
           <div class="recolor-brush-controls" id="recolorRepairControls" hidden>
-            <div class="pen-seg" role="group" aria-label="修正方式">
+            <div class="pen-seg" role="group" aria-label="修正方式" title="按 E 切换补选与擦除；按 [ 或 ] 调整笔径">
               <button type="button" id="recolorRepairAdd" aria-pressed="true">画笔补选</button>
               <button type="button" id="recolorRepairErase" aria-pressed="false">从选区擦除</button>
             </div>
@@ -586,27 +588,28 @@
             <p class="hint recolor-scope-hint" id="recolorScopeHint">点击一块装甲，Shift＋点击追加选区。</p>
             <label class="check" id="recolorIncludeBackgroundControl" hidden><input type="checkbox" id="recolorIncludeBackground" checked><span class="box"></span>包含同色背景</label>
             <p class="hint recolor-target-hint" id="recolorTargetHint">点击画面上的装甲取色。</p>
+            <label class="check" title="沿零件边界选漆面，保留连续阴影；关闭可对照旧版"><input type="checkbox" id="recolorPreciseSelection" checked><span class="box"></span>精准点选</label>
             <label for="recolorTransferMode">改色方式</label>
             <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="luminance">色相微调 · 保持亮度</option></select>
             <label for="recolorEdgeExpand">边缘补选（处理像素）</label>
             <select id="recolorEdgeExpand"><option value="0">原范围</option><option value="1">补 1 像素</option><option value="2">补 2 像素</option></select>
             <div class="field">
               <div class="field-top"><label for="recolorTolerance">颜色容差</label><span id="recolorToleranceVal">40</span></div>
-              <input type="range" id="recolorTolerance" min="0" max="100" step="1" value="40">
+              <input type="range" id="recolorTolerance" min="0" max="500" step="1" value="40">
             </div>
             <label class="check"><input type="checkbox" id="recolorSplitTolerance" aria-controls="recolorThresholdFields"><span class="box"></span>高级阈值</label>
             <div id="recolorThresholdFields" hidden>
               <div class="field">
                 <div class="field-top"><label for="recolorHue">色相容差</label><output for="recolorHue">40</output></div>
-                <input type="range" id="recolorHue" min="0" max="100" value="40">
+                <input type="range" id="recolorHue" min="0" max="500" value="40">
               </div>
               <div class="field">
                 <div class="field-top"><label for="recolorSat">饱和度容差</label><output for="recolorSat">40</output></div>
-                <input type="range" id="recolorSat" min="0" max="100" value="40">
+                <input type="range" id="recolorSat" min="0" max="500" value="40">
               </div>
               <div class="field">
                 <div class="field-top"><label for="recolorLight">明度容差</label><output for="recolorLight">40</output></div>
-                <input type="range" id="recolorLight" min="0" max="100" value="40">
+                <input type="range" id="recolorLight" min="0" max="500" value="40">
               </div>
               <button type="button" class="btn ghost small" id="resetRecolorThresholds" title="恢复颜色容差 40，使用单个滑条">恢复默认</button>
             </div>
