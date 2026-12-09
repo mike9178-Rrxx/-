@@ -202,7 +202,8 @@
       const map = array => ({ length: W * H, get: p => array[index(p)] });
       ColorRangeRecolor.selectiveColorTransfer(before, W, H,
         { weights: map(renderWeights), surfaceWeights: appliedWeights, automaticWeights: automaticWeights || appliedWeights, edgeSamples },
-        target, replacement, { out: pixels, patchBounds: bounds, coverage, mode, paintFinish: session.paintFinish, originalData: original,
+        target, replacement, { out: pixels, patchBounds: bounds, coverage, mode, paintFinish: session.paintFinish, paintShape: session.paintShape,
+          flatShade: session.flatShade, fixedPaintLight: session.fixedLightReference, originalData: original,
           paintReferenceY, paintReferences: map(renderReferences), referenceSpace: 'photo', regionMask, replacePhotoPaint,
           preserveLinearY: !photo, tintBase: baseTint, paintCoats: coatsBefore, materialWeights: materialBefore });
     }
