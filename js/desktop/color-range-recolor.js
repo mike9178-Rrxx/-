@@ -1955,6 +1955,9 @@
     const light = toleranceFraction(opts.lightTolerance, tolerance);
     const sat = toleranceFraction(opts.satTolerance, tolerance);
     const hue = toleranceFraction(opts.hueTolerance, tolerance);
+    // Three linked sliders are the legacy control, including when explicitly supplied.
+    const linked = tolerance / 100;
+    const independent = light !== linked || sat !== linked || hue !== linked;
     const c = coverage / 100;
     const sampleY = luminance(target.r, target.g, target.b);
     const tonalLimit = 8 + 99 * light + 14 * c;
@@ -1999,24 +2002,31 @@
       return unprotected(p) && (!opts.restrict || region[p]);
     }
 
+    let expansionFence = null;
     function allowed(p) {
-      if (!readable(p)) return false;
+      if (!readable(p) || expansionFence?.get(p)) return false;
       const edit=edits && edits.get(p);
       if (edit) return edit===1;
       return !trust || trust[p]===0 || !!seedSupport?.get(p);
     }
 
     // Structural contours are not relaxed by an unusually wide color slider.
-    const trustedLight = Math.min(light, .4), trustedC = Math.min(c, .7);
-    const trustedSat = Math.min(sat, .4), trustedHue = Math.min(hue, .4);
+    function trustedChannel(value) {
+      return Math.min(value, .4) + (independent ? Math.max(0, value - .4) / 3 : 0);
+    }
+    const trustedLight = trustedChannel(light), trustedC = Math.min(c, .7);
+    const trustedSat = trustedChannel(sat), trustedHue = trustedChannel(hue);
     const trustedLimits = {
       tonal: 8 + 99 * trustedLight + 14 * trustedC, chroma: 5 + 75 * trustedSat,
       edge: 7 + 58 * trustedLight, edgeChroma: 5 + 32 * trustedHue
     };
     const requestedLimits = { tonal: tonalLimit, chroma: chromaLimit, edge: edgeLimit, edgeChroma: edgeChromaLimit };
     const widerThanTrusted = light > trustedLight || sat > trustedSat || hue > trustedHue || c > trustedC;
-    const evidence = opts.structureAware !== false && Math.max(light, sat, hue) >= .1
-      ? selectionEvidence(src, W, H, readable, trustedLimits.edge, trustedLimits.edgeChroma, !wide, storage) : null;
+    // A wider pigment/lighting envelope must not redefine physical seams.
+    const seamTone = 7 + 58 * Math.min(light, .4);
+    const seamChroma = 5 + 32 * Math.min(hue, .4);
+    const evidence = opts.structureAware !== false && (independent || Math.max(light, sat, hue) >= .1)
+      ? selectionEvidence(src, W, H, readable, seamTone, seamChroma, !wide, storage) : null;
     const autoScope = !wide && opts.structureAware !== false && !opts.restrict && !opts.coreWeights;
     const field = !wide && evidence && !opts.restrict
       ? yield* learnBorderField(src, W, H, alphaMin, storage, autoScope && localBoundaryModel) : null;
@@ -2889,7 +2899,7 @@
       const refChroma = Math.max(ref.r, ref.g, ref.b) - Math.min(ref.r, ref.g, ref.b);
       // A wide search can start a new component without ever crossing its seam.
       // Distance to the sampled pigment ray discounts changes in pigment strength.
-      const checkHue = hue < sat && refChroma >= 8;
+      const checkHue = (hue < sat || independent && hue === 0) && refChroma >= 8;
       const hueBand = (5 + 75 * hue) * (Math.abs(refRG) + Math.abs(refBG));
       const weakTint = refChroma <= Math.max(25, refY * .22);
       // The ordinary colour window on dim, weakly tinted paint can include a
@@ -2903,8 +2913,9 @@
       const relativeBG = useRelativeChroma ? refBG / refSum : 0;
       // A few RGB levels of quantization matter more on a dark sample. Allow
       // a bounded ratio error only while both pixels still carry chroma.
-      const relativeBand = (.04 + .075 * trustedSat + .03 * clamp((144 - refSum) / 56, 0, 1)) * chromaConfidence(refSum);
-      const neighborBand = .04 + .10 * trustedHue;
+      const relativeBand = (.04 + .075 * (independent ? sat : trustedSat) + .03 * clamp((144 - refSum) / 56, 0, 1)) * chromaConfidence(refSum);
+      const neighborBand = .04 + .10 * (independent ? hue : trustedHue);
+      const shadeAllowance = independent ? Math.min(1, light / .4) : 1;
       // A specular highlight adds light while retaining the tint direction.
       const referenceChroma2 = refRG * refRG + refBG * refBG;
       const quantizationMargin = 3 * Math.sqrt(referenceChroma2);
@@ -2968,12 +2979,19 @@
         }
         return total;
       }
+      function matchesSeedHue(rg, bg, confidence) {
+        return Math.abs(rg * refBG - bg * refRG) <= hueBand * confidence &&
+          (rg * refRG + bg * refBG >= 0 ||
+           Math.max(Math.abs(rg - refRG), Math.abs(bg - refBG)) <= (5 + 75 * hue) * confidence);
+      }
+      function foreignPigment(y, chroma, paintChroma) {
+        return evidence && weakTint && chroma >= 28 &&
+          chroma - paintChroma > 8 + 10 * trustedSat + Math.max(0, y - refY) * .25;
+      }
       function eligible(p, y, rg, bg, relative, confidence, limits) {
         if ((opts.coreWeights && !opts.coreWeights[p]) || !allowed(p)) return false;
         if (Math.abs(y - refY) > limits.tonal * confidence) return false;
-        if (checkHue && Math.abs(rg * refBG - bg * refRG) > hueBand * confidence) return false;
-        if (checkHue && rg * refRG + bg * refBG < 0 &&
-            Math.max(Math.abs(rg - refRG), Math.abs(bg - refBG)) > (5 + 75 * hue) * confidence) return false;
+        if (checkHue && !matchesSeedHue(rg, bg, confidence)) return false;
         if (relative) {
           if (!useRelativeChroma) return false;
           const sum = 3 * src[p * 4 + 1] + rg + bg;
@@ -2989,9 +3007,9 @@
         // A lightly tinted sample should not acquire a stronger pigment in
         // shade, even where each of the intervening channel steps is small.
         const paintChroma = refChroma * Math.min(1, y / Math.max(refY, 1));
-        if (evidence && weakTint && chroma >= 28 &&
-            chroma - paintChroma > 8 + 10 * trustedSat + Math.max(0, y - refY) * .25) return false;
-        return !(refChroma >= 4 && refChroma <= 28 && chroma <= 2 && y < refY - 24 - 18 * trustedLight);
+        if (foreignPigment(y, chroma, paintChroma)) return false;
+        const neutralLight = independent && limits === requestedLimits ? light : trustedLight;
+        return !(refChroma >= 4 && refChroma <= 28 && chroma <= 2 && y < refY - 24 - 18 * neutralLight);
       }
       function supportedNeutralStep(q, qy, qrg, qbg, limits) {
         // Chroma subsampling can flip a pale surface's tint without a step in
@@ -3046,6 +3064,7 @@
         return false;
       }
       function canCross(p, py, prg, pbg, q, qy, qrg, qbg, limits, wholePart, growing = false) {
+        if (checkHue && !matchesSeedHue(qrg, qbg, 1)) return false;
         const chromaStep=Math.max(Math.abs(qrg-prg),Math.abs(qbg-pbg));
         if (chromaStep > limits.edgeChroma && (!growing || chromaStep > limits.edgeChroma*1.8 ||
             !supportedNeutralStep(q,qy,qrg,qbg,limits))) return false;
@@ -3172,6 +3191,8 @@
         return best;
       }
       function* expand(start, confidence, limits, wholePart, reflectionAnchor) {
+        const legacyDrift = limits.tonal * 1.7 + Math.min(30, refY * .25);
+        const driftLimit = shadeAllowance === 1 ? legacyDrift : limits.tonal + shadeAllowance * (legacyDrift - limits.tonal);
         stamp++;
         let read = 0, written = 1;
         visited.set(start, stamp);
@@ -3221,7 +3242,6 @@
               // original sample tone. The accumulated path cost prevents a
               // gradual backdrop from becoming an unlimited bridge.
               const drift = pathTone.get(p) + Math.abs(qy - py);
-              const driftLimit = limits.tonal * 1.7 + Math.min(30, refY * .25);
               let tangent = 0;
               const px = p % W, pyIndex = (p / W) | 0;
               const qx = q % W, qyIndex = (q / W) | 0;
@@ -3243,7 +3263,9 @@
                 Math.max(Math.abs(qrg / qSum - relativeRG), Math.abs(qbg / qSum - relativeBG)) <= relativeBand * 1.5);
               const qChroma = Math.max(src[j], src[j + 1], src[j + 2]) - Math.min(src[j], src[j + 1], src[j + 2]);
               const expectedChroma = refChroma * Math.min(1, qy / Math.max(refY, 1));
-              const chromaConsistent = refChroma < 24 || Math.abs(qChroma - expectedChroma) <= 12 + refChroma * .12;
+              const chromaConsistent = refChroma < 24
+                ? !independent || !foreignPigment(qy, qChroma, expectedChroma)
+                : Math.abs(qChroma - expectedChroma) <= 12 + refChroma * .12;
               const next = qx + dx >= 0 && qx + dx < W && qyIndex + dy >= 0 && qyIndex + dy < H
                 ? (qyIndex + dy) * W + qx + dx : -1;
               const silhouetteAhead = next >= 0 && allowed(next) && visited.get(next) !== stamp &&
@@ -3638,8 +3660,8 @@
           // the native seam before treating those steps as a wide connection.
           if (useRelativeChroma && (weakPigment(p, prg, pbg) || weakPigment(q, qrg, qbg)) &&
               evidence.baseBoundary(p, q)) return false;
-          if (Math.abs(qy - py) < trustedLimits.edge * .9 &&
-              Math.max(Math.abs(qrg - prg), Math.abs(qbg - pbg)) < trustedLimits.edgeChroma)
+          if (Math.abs(qy - py) < seamTone * .9 &&
+              Math.max(Math.abs(qrg - prg), Math.abs(qbg - pbg)) < seamChroma)
             return !crossesReflectiveRim(p, q, py, qy);
           return canCross(p, py, prg, pbg, q, qy, qrg, qbg, limits, false);
         }
@@ -3722,8 +3744,14 @@
             // path the next slider setting can approach from farther around.
             scope = yield* localScope(start, trustedLimits, wholePart, reflectionStart ? sampleAnchor : null);
           }
-          if (!scope || !scope.clipped) scope = yield* localScope(start, requestedLimits, wholePart,
-            reflectionStart ? sampleAnchor : null);
+          // A confirmed seam stays closed while the wider lighting range explores the retained side.
+          const broadenClipped = scope?.clipped && independent && light > trustedLight &&
+            rejected && !rejected.get(start);
+          if (!scope || !scope.clipped || broadenClipped) {
+            if (broadenClipped) expansionFence = rejected;
+            scope = yield* localScope(start, requestedLimits, wholePart, reflectionStart ? sampleAnchor : null);
+            expansionFence = null;
+          }
           let { written } = scope;
           if (localBoundaryModel && !opts.coreWeights && !wholePart && !scope.clipped) {
             written = yield* extendThinStroke(start, written, trustedLimits);
