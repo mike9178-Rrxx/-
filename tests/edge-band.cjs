@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const { resolve } = require('node:path');
 
 const paint = [146, 165, 172]; // #92A5AC, solid synthetic swatch
-const black = [17, 20, 23];
+// Grey-neighbor coverage calibration. Black-part policy is checked in edge-band-real.cjs.
+const gray = [64, 64, 73];
 const groove = [12, 8, 15];
 const narrow = [.64, .42, .21];
 const wide = [.64, .51, .39, .27, .15];
@@ -12,7 +13,7 @@ const mix = (base, amount) => paint.map((v, i) => Math.round(base[i] + amount * 
 function fixture(amounts, notch = false, slope = 0) {
   const width = 112, height = 64, start = 42;
   const data = new Uint8ClampedArray(width * height * 4);
-  const outside = notch ? groove : black;
+  const outside = notch ? groove : gray;
   const edgeAt = y => start + Math.floor((y - 30) * slope);
   for (let y = 7; y < height - 7; y++) for (let x = 7; x < width - 7; x++) {
     const d = x - edgeAt(y);
@@ -41,7 +42,7 @@ const row = (frame, result, size, y = 30) => Array.from({ length: size }, (_, i)
 
 function steppedDiagonal() {
   const width = 84, height = 46, data = new Uint8ClampedArray(width * height * 4);
-  const face = [186, 203, 213], floor = [17, 20, 26];
+  const face = [186, 203, 213], floor = [68, 69, 71];
   const edgeAt = y => 40 + Math.floor((y - 23) * .75);
   const transition = [.87, .69, .46, .22];
   for (let y = 5; y < height - 5; y++) for (let x = 5; x < width - 5; x++) {
@@ -247,7 +248,7 @@ async function checkToleranceSlider(page) {
   await set(113);
   const high = await read(113);
   assert.deepEqual(low, [255, 255, 117, 81, 0]);
-  assert.deepEqual(high, [255, 255, 255, 81, 0]);
+  assert.deepEqual(high, [255, 255, 255, 255, 0]);
   await set(65);
   assert.deepEqual(await read(65), low);
   return { low, high };

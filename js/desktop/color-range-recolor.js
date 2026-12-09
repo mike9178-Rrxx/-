@@ -879,6 +879,7 @@
     if (!depth && !mixedDepth) return { weights: weights, added: added };
     const sample = toRgb(opts.target);
     let sh = rgbToHsl(sample.r, sample.g, sample.b);
+    const seed = [sample.r / 255, sample.g / 255, sample.b / 255];
     const region = opts.restrict ? opts.regionMask : null;
     const alphaMin = Math.max(8, opts.alphaMin || 8);
     let work = 0;
@@ -1014,6 +1015,11 @@
           return t;
         }
         if (!flat && !amount(after)) return;
+        // A dark outer part is not paint coverage. A proven groove minimum
+        // is different: it is kept as an endpoint, with paint on both flanks.
+        const darkExterior = flat && Y(b) <= Math.min(.25, Y(seed) * .44);
+        const seedAxis = darkExterior && seed.map((v, i) => v - b[i]);
+        const seedPower = seedAxis && seedAxis.reduce((sum, v) => sum + v * v, 0);
         const weights = [];
         let previous = 1;
         for (let i = 0; i < strip.length; i++) {
@@ -1032,6 +1038,8 @@
             return visible(n) && maxDelta(c, rgb(n)) <= 14/255;
           }));
           if (!supported) return;
+          if (darkExterior && (weights[i] < 128 || !seedPower ||
+              c.reduce((sum, v, channel) => sum + (v - b[channel]) * seedAxis[channel], 0) < seedPower * .5)) break;
           writeEdge(pixel, ray(origin), weights[i]);
         }
         return; // the outside endpoint is never written
@@ -3035,13 +3043,22 @@
       // Give a continuous shade path more headroom, but keep its ceiling tied
       // to the slider. The allowance vanishes at 0 and rejoins the curve at 100.
       const shadeExtra = allowGradualShading && light < 1 ? Math.min(86 * light, 68 * (1 - light)) : 0;
+      // When explicitly recovering edges from pale paint, a smooth descent
+      // into a near-black part must not make that part an opaque flood seed.
+      const paleEdgeGuard = precise && opts.edgeExpand > 0 && refY >= 128 && refChroma <= refY * .24;
+      const darkFloor = paleEdgeGuard ? Math.min(90, refY * .50) : 0;
       function preciseCandidate(p, y, rg, bg, limits, confidence, fromY, travel) {
         if (!allowed(p) || opts.coreWeights && !opts.coreWeights[p]) return false;
+        if (y < darkFloor) return false;
         const difference = Math.abs(y - refY), tonal = limits.tonal * confidence;
         if (difference > tonal && (fromY == null || Math.abs(fromY - y) > Math.min(8, limits.edge * .5) ||
             Math.max(difference, travel) > tonal + shadeExtra * confidence)) return false;
         const span = Math.max(0, rg, bg) - Math.min(0, rg, bg);
-        if (refChroma >= 8 && span >= 5 && preciseHueLimit < .5) {
+        // On a pale neutral surface, hue can swing while the RGB pigment
+        // differences are only a few levels. Keep the pigment test below,
+        // and still honor an explicit hue-zero constraint.
+        const reliableHue = hue === 0 || !paleEdgeGuard || (refChroma >= refY * .20 && span >= y * .15);
+        if (reliableHue && refChroma >= 8 && span >= 5 && preciseHueLimit < .5) {
           const k = 4 * p;
           const dh = Math.abs(rgbToHsl(src[k], src[k + 1], src[k + 2], hsl).h - preciseHue);
           if (Math.min(dh, 1 - dh) > preciseHueLimit) return false;
@@ -3447,6 +3464,71 @@
         }
         return written;
       }
+      // Continue paint on the other side of a narrow, dark engraved line.
+      // These are explicit jumps between matching flanks: dark pixels never
+      // enter the queue or become stepping stones for the normal growth.
+      function* continueAcrossGrooves(written) {
+        const startCount = written;
+        const at = (x, y) => x >= 0 && x < W && y >= 0 && y < H ? y * W + x : -1;
+        const paintAt = p => p >= 0 && !rejected?.get(p) && !isFieldPixel(p) && preciseRepair(p);
+        const nearFlank = p => {
+          if (!paintAt(p)) return false;
+          const k = 4 * p, tone = sourceLevel(p);
+          return Math.abs(tone - refY) <= 26 &&
+            Math.max(Math.abs(src[k] - src[k + 1] - refRG), Math.abs(src[k + 2] - src[k + 1] - refBG)) <= 16;
+        };
+        function ridge(x, y, dx, dy) {
+          const from = at(x, y);
+          if (!nearFlank(from)) return -1;
+          const fromY = sourceLevel(from);
+          let deepest = 255;
+          for (let step = 1; step <= 4; step++) {
+            const q = at(x + dx * step, y + dy * step);
+            if (q < 0 || !readable(q) || edits?.get(q) === 2) return -1;
+            const level = sourceLevel(q);
+            if (level <= Math.min(darkFloor, fromY - 42)) {
+              deepest = Math.min(deepest, level);
+              continue;
+            }
+            if (step === 1 || level - deepest < 42 || !nearFlank(q) || Math.abs(level - fromY) > 23 ||
+                !nearFlank(at(x + dx * (step + 1), y + dy * (step + 1)))) return -1;
+            return q;
+          }
+          return -1;
+        }
+        stamp++;
+        for (let i = 0; i < written; i++) {
+          if (++work % 4096 === 0) yield;
+          visited.set(frontier.get(i), stamp);
+        }
+        for (let i = 0; i < written; i++) {
+          if (++work % 4096 === 0) yield;
+          const p = frontier.get(i), x = p % W, y = p / W | 0;
+          const py = sourceLevel(p), k = 4 * p;
+          for (const [dx, dy] of cardinalDirections) {
+            const next = at(x + dx, y + dy);
+            if (next < 0 || visited.get(next) === stamp) continue;
+            if (i >= startCount && paintAt(next)) {
+              const j = 4 * next;
+              if (canCross(p, py, src[k] - src[k + 1], src[k + 2] - src[k + 1],
+                  next, sourceLevel(next), src[j] - src[j + 1], src[j + 2] - src[j + 1], requestedLimits, false, true)) {
+                visited.set(next, stamp); frontier.set(written++, next);
+              }
+              continue;
+            }
+            if (sourceLevel(next) >= darkFloor || !nearFlank(p)) continue;
+            const q = ridge(x, y, dx, dy);
+            if (q < 0 || visited.get(q) === stamp) continue;
+            const supported = [-1, 1].some(side => [-1, 0, 1].some(along => {
+              const flank = ridge(x - dy * side + dx * along, y + dx * side + dy * along, dx, dy);
+              return flank >= 0 && Math.abs((flank % W - q % W) * dx + ((flank / W | 0) - (q / W | 0)) * dy) <= 1;
+            }));
+            if (supported) { visited.set(q, stamp); frontier.set(written++, q); }
+          }
+        }
+        return written;
+      }
+
       // Four-connectivity keeps a diagonal corner contact from joining two
       // panels, but leaves one-pixel slanted printing disconnected. Continue
       // only a narrow, contrasting stroke. Added pixels never seed a panel flood.
@@ -3935,6 +4017,7 @@
             written = yield* repairScopeStructure(written, start, precise ? requestedLimits : trustedLimits,
               precise ? preciseRepair : null);
           }
+          if (paleEdgeGuard && !wholePart) written = yield* continueAcrossGrooves(written);
           function join(p, weight) {
             if (weightAt(p)) setWeight(p, Math.max(weightAt(p), weight));
             else {
