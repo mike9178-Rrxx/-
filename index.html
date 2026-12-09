@@ -595,7 +595,8 @@
             <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="flat-paint">换漆 · 平涂</option><option value="luminance">色相微调 · 保持亮度</option><option value="color-filter">滤镜改色</option></select>
             <div class="field" id="recolorFilterExposureField" hidden>
               <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
-              <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" title="只调整体明暗；大幅提亮可能使高光变白">
+              <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" aria-describedby="recolorFilterLabHint">
+              <p class="hint" id="recolorFilterLabHint">整体移动感知明度。提亮会更柔和；到达纯黑或纯白时，极端细节可能减少。</p>
             </div>
             <p class="hint" id="recolorFilterHint" hidden>深色漆在滤镜模式下会比实物显得亮，因为明暗用的是原照片。拉低明暗可以接近深色漆的实物亮度，刻线和阴影不会丢。</p>
             <div class="field" id="recolorFlatField" hidden>

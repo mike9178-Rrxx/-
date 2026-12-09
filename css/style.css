@@ -1380,6 +1380,7 @@ input[type="range"]::-moz-range-thumb { background:white; border:1px solid #b9b7
 .recolor-advanced select { height:30px; }
 #recolorFilterExposure { background: linear-gradient(90deg, #242c3a var(--exposure-start, 50%), var(--accent) 0 var(--exposure-end, 50%), #242c3a 0); }
 #recolorFilterExposureValue { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+#recolorFilterLabHint { margin: 3px 0 0; }
 .recolor-scope-hint,.recolor-target-hint { margin-top:6px; }
 .paint-actions { display:none; padding:5px var(--inset) 13px; border-top:1px solid var(--line); background:var(--panel); flex:none; }
 .body:has(#recolorBar:not([hidden])) .paint-actions { display:block; }

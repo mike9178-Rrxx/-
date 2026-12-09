@@ -1,6 +1,16 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { runInNewContext } = require('node:vm');
+const { resolve } = require('node:path');
+const lab = runInNewContext(readFileSync(resolve(__dirname,'../js/paint-match.js'),'utf8').replace('return { search, nearest };','return { lab };') + '\nPaintMatch.lab;');
+const asLab = rgb => lab('#'+rgb.slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join(''));
+const colorChroma = ([l,a,b]) => Math.hypot(a,b);
+const colorAngle = ([l,a,b]) => (Math.atan2(b,a)*180/Math.PI+360)%360;
+const cieLight = v => v>.00885645167903563 ? 116*Math.cbrt(v)-16 : v*903.2962962962963;
+const cieY = l => l>8 ? ((l+16)/116)**3 : l/903.2962962962963;
+const clipLight = l => Math.max(0,Math.min(100,l));
 const linear = Array.from({length: 256}, (_, n) => {
   const c = n / 255;
   return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
@@ -102,31 +112,53 @@ function verify(file) {
     assert.deepEqual(run(swatch, {...opts,filterExposure: i===0?0:-40}).out,defaults[i],
       "zero is byte-exact; the other three modes ignore the filter setting");
   }
-  const ratio = d => Y(d,4*110)/Y(d,4*174);
-  const scaleStats = [];
+  const L = (d,p) => asLab(pixel(d,p))[0];
+  const lumaDiff = d => L(d,142)-L(d,110);
+  const output = [];
   for (const exposure of [-60,-40,40,60]) {
-    const gain = 1 + exposure/100;
-    const scaled = run(swatch, {filterExposure:exposure}).out;
-    let maxError = 0;
-    for (let p = 0; p < mask.length; p++) {
-      const k = 4*p, base = Y(source,k), amount = source[k+3] < 8 ? 0 : mask[p]/255;
-      const expected = average(base, Math.min(1,base*gain), amount);
-      maxError = Math.max(maxError,Math.abs(Y(scaled,k)-expected));
+    const scaled = run(swatch,{filterExposure:exposure}).out;
+    let maxLightError=0, maxEdgeYError=0;
+    for(let p=0;p<mask.length;p++) {
+      const k=p*4, base=Y(source,k), amount=source[k+3]<8?0:mask[p]/255;
+      const labY=cieY(clipLight(cieLight(base)+exposure));
+      const expected=average(base,labY,amount);
+      if(amount===1)maxLightError=Math.max(maxLightError,Math.abs(L(scaled,p)-clipLight(cieLight(base)+exposure)));
+      else maxEdgeYError=Math.max(maxEdgeYError,Math.abs(Y(scaled,k)-expected));
     }
-    assert.ok(maxError<=.00446,"per-pixel scaled luminance, full or partial coverage: "+maxError);
-    const ratioError = Math.abs(ratio(scaled)/ratio(source)-1);
-    if(Math.abs(exposure)===40) assert.ok(ratioError<.01,"groove / plate ratio stays within one percent before clipping: "+ratioError);
-    const h = dh(hue(pixel(scaled,175)),hue(rgb(swatch)));
-    assert.ok(h<4,"filter exposure must not change swatch hue: "+h);
-    if(exposure>0) assert.deepEqual(pixel(scaled,250),[255,255,255,255],"positive exposure clips highlights at 1");
-    const sample = {exposure,maxError,ratio:ratio(scaled),ratioError,hueError:h,nearWhite:pixel(scaled,243)};
-    scaleStats.push(sample);
+    assert.ok(maxLightError<.4,"Lab L* follows the slider (including gamut bounds) to within .4: "+maxLightError);
+    assert.ok(maxEdgeYError<=.00446,"feathering remains a linear blend of original and Lab-adjusted color");
+    const relief=lumaDiff(scaled), reliefError=Math.abs(relief-lumaDiff(defaults[0]));
+    if(Math.abs(exposure)===40)assert.ok(reliefError<1,"unclipped groove to face L* difference remains: "+reliefError);
+    assert.deepEqual(pixel(scaled,exposure>0?250:24),exposure>0?[255,255,255,255]:[0,0,0,255]);
     const tile=run(swatch,{filterExposure:exposure,patchBounds:{x0:160,x1:182,y0:0,y1:2}}).out;
-    for(let y=0;y<3;y++) for(let x=160;x<=182;x++) assert.deepEqual(pixel(tile,y*23+x-160),pixel(scaled,y*W+x));
+    for(let y=0;y<3;y++)for(let x=160;x<=182;x++)assert.deepEqual(pixel(tile,y*23+x-160),pixel(scaled,y*W+x));
+    assert.deepEqual(run(swatch,{filterExposure:exposure,rendered:scaled}).out,scaled);
+    output.push({exposure,maxLightError,maxEdgeYError,relief,reliefError});
   }
+  const brown=run(swatch,{filterExposure:-40}).out;
+  let brownChromaDelta=0, brownHueDelta=0, brownTargetHueDelta=0;
+  for(const x of [198,209,225,235,243]) {
+    const prior=asLab(pixel(defaults[0],x)), next=asLab(pixel(brown,x));
+    brownChromaDelta=Math.max(brownChromaDelta,Math.abs(colorChroma(next)/colorChroma(prior)-1));
+    brownHueDelta=Math.max(brownHueDelta,dh(colorAngle(next),colorAngle(prior)));
+    brownTargetHueDelta=Math.max(brownTargetHueDelta,dh(colorAngle(next),colorAngle(asLab(rgb(swatch)))));
+  }
+  assert.ok(brownChromaDelta<.10,"dark red-brown armor retains its Lab chroma: "+brownChromaDelta);
+  assert.ok(brownHueDelta<5&&brownTargetHueDelta<10,"lab tone keeps the swatch color family: "+brownHueDelta+"/"+brownTargetHueDelta);
+  const pastel=0xb7c7a8, pale=run(pastel).out, paleBright=run(pastel,{filterExposure:40}).out;
+  let brightMaxRatio=0;
+  for(const x of [86,108,126,145]){
+    const before=asLab(pixel(pale,x)), after=asLab(pixel(paleBright,x));
+    brightMaxRatio=Math.max(brightMaxRatio,colorChroma(after)/colorChroma(before));
+    assert.ok(Math.abs(after[0]-before[0]-40)<.4);
+    assert.ok(dh(colorAngle(after),colorAngle(before))<5||colorChroma(after)<3,"pastel keeps hue until it is nearly neutral");
+  }
+  assert.ok(brightMaxRatio<1,"bright pastel loses chroma instead of becoming neon");
   assert.deepEqual(run(swatch,{filterExposure:-90}).out,run(swatch,{filterExposure:-60}).out);
   assert.deepEqual(run(swatch,{filterExposure:90}).out,run(swatch,{filterExposure:60}).out);
-  console.log(file, "filter exposure:", JSON.stringify({originalRatio:ratio(source), scaleStats}));
+  console.log(file,"filter Lab:",JSON.stringify({baselineRelief:lumaDiff(defaults[0]),output,brownChromaDelta,brownHueDelta,brownTargetHueDelta,brightMaxRatio,
+    brownNearWhite:{before:pixel(defaults[0],243),after:pixel(brown,243),labBefore:asLab(pixel(defaults[0],243)),labAfter:asLab(pixel(brown,243))},
+    pastelMid:{before:pixel(pale,108),after:pixel(paleBright,108),labBefore:asLab(pixel(pale,108)),labAfter:asLab(pixel(paleBright,108))}}));
   assert.deepEqual(source,snapshot);
   const {out}=run(0x7a443c);
   console.log(file+' '+JSON.stringify({tested,maxDelta,rms:Math.sqrt(sumSq/tested),maxHue,maxSat,white243:pixel(out,243)}));

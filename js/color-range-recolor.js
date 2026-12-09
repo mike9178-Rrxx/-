@@ -7435,29 +7435,91 @@
       tones[k] = .2126*r + .7152*g + .0722*b;
       tones[k+1] = r; tones[k+2] = g; tones[k+3] = b;
     }
-    // A luminance index locates the start without a per-pixel binary search.
-    const bins = new Uint16Array(filterToneSteps);
-    for (let i = 0, k = 0; i < filterToneSteps; i++) {
-      while (tones[k+stride] < i/filterToneSteps) k += stride;
-      bins[i] = k;
-    }
-    return filterSwatchCache = { swatch, tones, bins };
+    return filterSwatchCache = { swatch, tones, bins: filterToneBins(tones) };
   }
 
-  // Stage 2: solve for the swatch color at the photo's linear-light Y,
-  // optionally scaled uniformly. Only clipped highlights lose their ratios.
+  function filterToneBins(tones) {
+    // A luminance index avoids a per-pixel binary search for either table.
+    const bins = new Uint16Array(filterToneSteps);
+    for (let i = 0, k = 0; i < bins.length; i++) {
+      while (tones[k+4] < i/bins.length) k += 4;
+      bins[i] = k;
+    }
+    return bins;
+  }
+
   function filterToneBracket(y, tones, bins) {
-    let k = bins[Math.min(filterToneSteps-1, Math.floor(y*filterToneSteps))];
-    while (tones[k+4] < y && k < (filterToneSteps-1)*4) k += 4;
+    let k = bins[Math.min(bins.length-1, Math.floor(y*bins.length))];
+    while (tones[k+4] < y && k < tones.length-8) k += 4;
     return k;
   }
 
+  // Same sRGB/D65 CIELAB convention as paint-match.js. The render worker
+  // stays self-contained and never loads the UI paint catalog or matcher.
+  const filterLabPivot = 6/29;
+  function filterLabF(y) {
+    return y > filterLabPivot**3 ? Math.cbrt(y) : y/(3*filterLabPivot**2)+4/29;
+  }
+  function filterLabInv(f) {
+    return f > filterLabPivot ? f*f*f : 3*filterLabPivot**2*(f-4/29);
+  }
+  function filterLabRgb(fy, y, a, b, chroma) {
+    const x = .95047*filterLabInv(fy + a*chroma/500);
+    const z = 1.08883*filterLabInv(fy - b*chroma/200);
+    return [3.2404542*x - 1.5371385*y - .4985314*z,
+      -.9692660*x + 1.8760108*y + .0415560*z,
+      .0556434*x - .2040259*y + 1.0572252*z];
+  }
+
+  function filterLabShade(light, a, b, scale) {
+    if (light <= 0) return [0,0,0];
+    if (light >= 100) return [1,1,1];
+    const fy = (light+16)/116, y = filterLabInv(fy);
+    let rgb = filterLabRgb(fy,y,a,b,scale);
+    const inGamut = color => color.every(channel => channel >= -1e-6 && channel <= 1+1e-6);
+    if (!inGamut(rgb)) {
+      // Reduce a* and b* together, rather than clipping RGB or changing L*.
+      let low = 0, high = scale;
+      for (let i = 0; i < 12; i++) {
+        const mid = (low+high)*.5;
+        if (inGamut(filterLabRgb(fy,y,a,b,mid))) low = mid;
+        else high = mid;
+      }
+      rgb = filterLabRgb(fy,y,a,b,low);
+    }
+    return rgb.map(channel => clamp(channel,0,1));
+  }
+
+  function filterExposureTones(swatch, offset) {
+    if (!offset) return swatch; // 0% retains the previous renderer byte for byte.
+    if (swatch.exposure?.offset === offset) return swatch.exposure;
+    // Populate at 0.1 L* steps once per slider position, not per pixel.
+    const tones = new Float64Array(1001*4), base = swatch.tones;
+    for (let i = 0; i <= 1000; i++) {
+      const l = i/10, fy = (l+16)/116, y = filterLabInv(fy);
+      const k = filterToneBracket(y,base,swatch.bins);
+      const t = clamp((y-base[k])/(base[k+4]-base[k]),0,1);
+      const r = base[k+1]+t*(base[k+5]-base[k+1]);
+      const g = base[k+2]+t*(base[k+6]-base[k+2]);
+      const b = base[k+3]+t*(base[k+7]-base[k+3]);
+      const x = filterLabF((.4124564*r + .3575761*g + .1804375*b)/.95047);
+      const ly = filterLabF(.2126729*r + .7151522*g + .0721750*b);
+      const z = filterLabF((.0193339*r + .1191920*g + .9503041*b)/1.08883);
+      const next = clamp(l+offset,0,100);
+      // Moving toward white reduces chroma; darkening keeps it if in gamut.
+      const scale = offset > 0 && l < 100 ? (100-next)/(100-l) : 1;
+      const rgb = filterLabShade(next,500*(x-ly),200*(ly-z),scale);
+      tones.set([y,...rgb],i*4);
+    }
+    return swatch.exposure = { offset, tones, bins: filterToneBins(tones) };
+  }
+
   // Stage 3 (optional): mix selection/detail coverage in linear light, not
-  // display RGB. Soft edges transition from the original to the scaled Y.
+  // display RGB. Soft edges transition from the original to the chosen L*.
   // Stage 1 (the selection) lives in the normal transfer loop above this call.
-  function filterComposite(src, k, { tones, bins }, weight, gain) {
+  function filterComposite(src, k, { tones, bins }, weight) {
     const r = linearSrgb[src[k]], g = linearSrgb[src[k+1]], b = linearSrgb[src[k+2]];
-    const y = Math.min(1,(.2126*r + .7152*g + .0722*b)*gain);
+    const y = .2126*r + .7152*g + .0722*b;
     const i = filterToneBracket(y,tones,bins);
     const t = Math.max(0, Math.min(1,(y-tones[i])/(tones[i+4]-tones[i])));
     return packRGB(
@@ -7577,9 +7639,10 @@
     const targetHsl = rgbToHsl(targetRgb.r, targetRgb.g, targetRgb.b, { h: 0, s: 0, l: 0 });
     const replaceHsl = rgbToHsl(replaceRgb.r, replaceRgb.g, replaceRgb.b, { h: 0, s: 0, l: 0 });
 
-    const filterTones = filter && !opts.rendered && filterSwatchTones(packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),replaceHsl);
+    const filterExposure = Number.isFinite(opts.filterExposure) ? clamp(opts.filterExposure,-60,60) : 0;
+    const filterTones = filter && !opts.rendered && filterExposureTones(
+      filterSwatchTones(packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),replaceHsl),filterExposure);
     const filterDetail = filter && (Number.isFinite(opts.filterDetailWeight) ? clamp(opts.filterDetailWeight,0,1) : 1);
-    const filterGain = 1 + (filter && Number.isFinite(opts.filterExposure) ? clamp(opts.filterExposure,-60,60)/100 : 0);
 
     let hueDelta = replaceHsl.h - targetHsl.h;
     if (hueDelta > 0.5) hueDelta -= 1;
@@ -7648,7 +7711,7 @@
         if (opts.rendered) {
           nr = opts.rendered[k]; ng = opts.rendered[k + 1]; nb = opts.rendered[k + 2];
         } else if (filter) {
-          const pixel = filterComposite(original,k,filterTones,transferW*filterDetail,filterGain);
+          const pixel = filterComposite(original,k,filterTones,transferW*filterDetail);
           nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
         } else {
           const r = tintBase ? (priorTint >>> 16) & 255 : original[k];
