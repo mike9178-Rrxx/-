@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const linear = Array.from({length: 256}, (_, n) => {
   const c = n / 255;
   return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
@@ -88,6 +89,44 @@ function verify(file) {
       else assert.deepEqual(pixel(after,p),pixel(committed,p),'uncaptured pixels belong to the committed layer');
     }
   }
+  const swatch = 0x7a443c;
+  const defaults = [run(swatch).out, run(swatch, { mode: "luminance", preserveLinearY: true }).out,
+    run(swatch, { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true }).out,
+    run(swatch, { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true, flatShade: 50 }).out];
+  const checksum = createHash("sha256"); for (const frame of defaults) checksum.update(frame);
+  const hash = checksum.digest("hex");
+  assert.equal(hash, '049ea7477ae8c7641ec41c2178357a24f74418bf39db878ab53ea0c8e1821138', 'four default renders match the recorded 6e285ba fixture');
+  for (const [i,opts] of [{},{mode:"luminance",preserveLinearY:true},
+    {mode:"paint",referenceSpace:"photo",paintShape:true,paintFinish:true},
+    {mode:"paint",referenceSpace:"photo",paintShape:true,paintFinish:true,flatShade:50}].entries()) {
+    assert.deepEqual(run(swatch, {...opts,filterExposure: i===0?0:-40}).out,defaults[i],
+      "zero is byte-exact; the other three modes ignore the filter setting");
+  }
+  const ratio = d => Y(d,4*110)/Y(d,4*174);
+  const scaleStats = [];
+  for (const exposure of [-60,-40,40,60]) {
+    const gain = 1 + exposure/100;
+    const scaled = run(swatch, {filterExposure:exposure}).out;
+    let maxError = 0;
+    for (let p = 0; p < mask.length; p++) {
+      const k = 4*p, base = Y(source,k), amount = source[k+3] < 8 ? 0 : mask[p]/255;
+      const expected = average(base, Math.min(1,base*gain), amount);
+      maxError = Math.max(maxError,Math.abs(Y(scaled,k)-expected));
+    }
+    assert.ok(maxError<=.00446,"per-pixel scaled luminance, full or partial coverage: "+maxError);
+    const ratioError = Math.abs(ratio(scaled)/ratio(source)-1);
+    if(Math.abs(exposure)===40) assert.ok(ratioError<.01,"groove / plate ratio stays within one percent before clipping: "+ratioError);
+    const h = dh(hue(pixel(scaled,175)),hue(rgb(swatch)));
+    assert.ok(h<4,"filter exposure must not change swatch hue: "+h);
+    if(exposure>0) assert.deepEqual(pixel(scaled,250),[255,255,255,255],"positive exposure clips highlights at 1");
+    const sample = {exposure,maxError,ratio:ratio(scaled),ratioError,hueError:h,nearWhite:pixel(scaled,243)};
+    scaleStats.push(sample);
+    const tile=run(swatch,{filterExposure:exposure,patchBounds:{x0:160,x1:182,y0:0,y1:2}}).out;
+    for(let y=0;y<3;y++) for(let x=160;x<=182;x++) assert.deepEqual(pixel(tile,y*23+x-160),pixel(scaled,y*W+x));
+  }
+  assert.deepEqual(run(swatch,{filterExposure:-90}).out,run(swatch,{filterExposure:-60}).out);
+  assert.deepEqual(run(swatch,{filterExposure:90}).out,run(swatch,{filterExposure:60}).out);
+  console.log(file, "filter exposure:", JSON.stringify({originalRatio:ratio(source), scaleStats}));
   assert.deepEqual(source,snapshot);
   const {out}=run(0x7a443c);
   console.log(file+' '+JSON.stringify({tested,maxDelta,rms:Math.sqrt(sumSq/tested),maxHue,maxSat,white243:pixel(out,243)}));

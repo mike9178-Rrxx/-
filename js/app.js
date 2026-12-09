@@ -53,7 +53,7 @@
       target: null,           // 取色点颜色 0xRRGGBB；null = 尚未取色
       targetHex: '',
       seeds: [],
-      transferMode: 'paint', flatPaint: false, flatShade: 50,
+      transferMode: 'paint', flatPaint: false, flatShade: 50, filterExposure: 0,
       scope: 'local',
       includeBackground: true, showBackground: false, backgroundEdits: [], backgroundMode: '',
       edgeExpand: 2, coreWeights: null,
@@ -878,6 +878,7 @@
     Object.assign(settings.recolor, S.recolor.thresholds);
     settings.recolor.flatPaint = S.recolor.flatPaint;
     settings.recolor.flatShade = S.recolor.flatShade;
+    settings.recolor.filterExposure = S.recolor.filterExposure;
     settings.recolor.preciseSelection = S.recolor.preciseSelection;
     settings.recolor.includeBackground = S.recolor.includeBackground;
     if (S.recolor.backgroundEdits.length)
@@ -1250,6 +1251,7 @@
     S.recolor.preciseSelection = settings.recolor?.preciseSelection === true;
     S.recolor.flatPaint = settings.recolor?.flatPaint === true;
     S.recolor.flatShade = Number.isFinite(settings.recolor?.flatShade) ? clamp(settings.recolor.flatShade, 0, 100) : 50;
+    S.recolor.filterExposure = normalizeFilterExposure(settings.recolor?.filterExposure);
     if (settings.recolor && typeof settings.recolor === 'object') {
       S.recolor.includeBackground = settings.recolor.includeBackground !== false;
       S.recolor.backgroundEdits = (settings.recolor.backgroundEdits || []).map(edit => ({ ...edit }));
@@ -4813,6 +4815,8 @@
     const flat = activeFlatShade();
     $('#recolorTransferMode').value = flat == null ? S.recolor.transferMode : 'flat-paint';
     updateFilterPaintHint();
+    $('#recolorFilterExposureField').hidden = S.recolor.transferMode !== 'color-filter';
+    syncFilterExposure();
     $('#recolorFlatField').hidden = flat == null;
     const flatInput = $('#recolorFlatShade');
     flatInput.value = S.recolor.flatShade;
@@ -7624,7 +7628,7 @@
     const selection = { weights: mode === 'paint' ? paintWriteWeights(weights, replacement) : weights,
       surfaceWeights: weights, edgeSamples, automaticWeights };
     const options = { coverage: S.recolor.coverage, mode, paintFinish: true, paintShape: true,
-      flatShade: activeFlatShade(), fixedPaintLight: !!currentPaintLightAnchor(), preserveLinearY: mode === 'luminance',
+      flatShade: activeFlatShade(), filterExposure: activeFilterExposure(), fixedPaintLight: !!currentPaintLightAnchor(), preserveLinearY: mode === 'luminance',
       originalData: mode !== 'luminance' ? S.srcData.data : null, tintBase, paintReferenceY: S.recolor.paintReferenceY,
       paintReferences: references, referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null,
       replacePhotoPaint: !!photoPartDraft?.restored, paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
@@ -7633,6 +7637,25 @@
 
   function activeFlatShade() {
     return S.recolor.transferMode === 'paint' && S.recolor.flatPaint ? S.recolor.flatShade : null;
+  }
+
+  function normalizeFilterExposure(value) {
+    return Number.isFinite(value) ? Math.max(-60, Math.min(60, Math.round(value))) : 0;
+  }
+
+  function activeFilterExposure() {
+    return S.recolor.transferMode === 'color-filter' ? S.recolor.filterExposure : 0;
+  }
+
+  function syncFilterExposure() {
+    const value = S.recolor.filterExposure, slider = $('#recolorFilterExposure');
+    const offset = 50 + value * 50/60;
+    slider.value = value;
+    slider.style.setProperty('--exposure-start', Math.min(50, offset) + '%');
+    slider.style.setProperty('--exposure-end', Math.max(50, offset) + '%');
+    const label = (value > 0 ? '+' : value < 0 ? '−' : '') + Math.abs(value) + '%';
+    $('#recolorFilterExposureValue').value = label;
+    slider.setAttribute('aria-valuetext', label);
   }
 
   function photoTransferMode(style) {
@@ -7659,9 +7682,9 @@
     const request = ++recolorPreviewRequest, version = recolorImageVersion, protection = photoProtectionRevision;
     const source = S.recolorImage.data, weights = recolorWeightKey(), referenceY = S.recolor.paintReferenceY;
     const target = S.recolor.target, color = currentPaintColor(), mode = S.recolor.transferMode;
-    const flatShade = activeFlatShade(), coverage = S.recolor.coverage, started = performance.now();
+    const flatShade = activeFlatShade(), filterExposure = activeFilterExposure(), coverage = S.recolor.coverage, started = performance.now();
     const cancelled = () => request !== recolorPreviewRequest || version !== recolorImageVersion || weights !== recolorWeightKey() ||
-      currentPaintColor() !== color || S.recolor.transferMode !== mode || activeFlatShade() !== flatShade || S.transparent || protection !== photoProtectionRevision;
+      currentPaintColor() !== color || S.recolor.transferMode !== mode || activeFlatShade() !== flatShade || activeFilterExposure() !== filterExposure || S.transparent || protection !== photoProtectionRevision;
     S.recolor.previewOn = true;
     updateRecolorBar();
     const inputs = await preparePreviewInputs(weights, cancelled);
@@ -7669,7 +7692,7 @@
     const { tintBase, automatic, references, edgeSamples, automaticWeights } = inputs;
     const transfer = previewTransfer(inputs, color);
     const prior = previewFrame?.version === version ? previewFrame : null;
-    const settings = [target, color, mode, coverage, referenceY, recolorArrayId(tintBase), protection, currentPaintLightAnchor()?.encoded, flatShade];
+    const settings = [target, color, mode, coverage, referenceY, recolorArrayId(tintBase), protection, currentPaintLightAnchor()?.encoded, flatShade, filterExposure];
     const sameSettings = prior && settings.every((value, i) => value === prior.settings[i]);
     const current = { weights, references, edges: edgeSamples || null, automaticWeights };
     const oldInputs = prior && { weights: prior.weights?.deref(), references: prior.references?.deref(),
@@ -7859,7 +7882,7 @@
 
     const applyId = ++applySequence;
     const color = currentPaintColor(), protection = photoProtectionRevision;
-    const paintMode = S.recolor.transferMode === 'paint', flatShade = activeFlatShade();
+    const paintMode = S.recolor.transferMode === 'paint', flatShade = activeFlatShade(), filterExposure = activeFilterExposure();
     const weights = recolorWeightKey();
     if (photoProtectionMask && photoProtectionStats(weights).blocked === S.recolor.count) {
       toast('当前范围全部受保护，已保留原先的画面');
@@ -7900,10 +7923,10 @@
     const tintKey = settings[2] === 'luminance' ? currentTintKey() : null;
     const requestId = recolorRequest, imageVersion = recolorImageVersion;
     const cancelled = () => applyId !== applySequence || requestId !== recolorRequest || imageVersion !== recolorImageVersion ||
-      weights !== recolorWeightKey() || color !== currentPaintColor() || protection !== photoProtectionRevision || settings[2] !== S.recolor.transferMode || activeFlatShade() !== flatShade || S.transparent || S.processing;
+      weights !== recolorWeightKey() || color !== currentPaintColor() || protection !== photoProtectionRevision || settings[2] !== S.recolor.transferMode || activeFlatShade() !== flatShade || activeFilterExposure() !== filterExposure || S.transparent || S.processing;
     const tintBase = tintKey ? await matchingTintBase(weights, tintKey, cancelled) : null;
     if (cancelled()) return;
-    settings.push(recolorArrayId(tintBase), protection, anchor?.encoded, flatShade);
+    settings.push(recolorArrayId(tintBase), protection, anchor?.encoded, flatShade, filterExposure);
     const confirmedPreview = !!writePreview && frame === previewFrame && frame?.request === recolorPreviewRequest &&
       !recolorPreviewTimer && settings.every((value, i) => value === frame.settings[i]);
     if (writePreview && !confirmedPreview) {
@@ -7935,7 +7958,7 @@
       const initial = new Uint8Array(S.W * S.H);
       correction = { id: applyId, W: S.W, H: S.H, original: S.srcData.data, before: source.slice(),
         appliedWeights: initial, correctedReferences: new Uint16Array(initial.length),
-        mode: settings[2], paintFinish: true, paintShape: true, flatShade, target: settings[0], replacement, coverage: settings[3], paintReferenceY: settings[4],
+        mode: settings[2], paintFinish: true, paintShape: true, flatShade, filterExposure, target: settings[0], replacement, coverage: settings[3], paintReferenceY: settings[4],
         paintReferences: references, fixedLightReference: !!anchor, edgeSamples, automaticWeights, tintBase, materialBefore,
         coatsBefore: priorCoats?.slice(), regionMask: recolorRestricted() ? recolorSearchRegion() : null,
         replacePhotoPaint: !!photoPartDraft?.restored, material: nextMaterial, active: true };
@@ -7953,7 +7976,7 @@
     const captureTint = tintKey && !tintBase ? { count: 0, pairs: new Uint32Array(selection.count * 2) } : null;
     const options = { collect: true, bounds: rect, rendered: usePreview ? S.recolorPreviewImage.data : null,
       coverage: S.recolor.coverage, mode: S.recolor.transferMode, paintFinish: true, paintShape: true,
-      flatShade, fixedPaintLight: !!anchor, preserveLinearY: settings[2] === 'luminance', originalData: settings[2] !== 'luminance' ? S.srcData.data : null, tintBase, captureTint,
+      flatShade, filterExposure, fixedPaintLight: !!anchor, preserveLinearY: settings[2] === 'luminance', originalData: settings[2] !== 'luminance' ? S.srcData.data : null, tintBase, captureTint,
       paintReferenceY: S.recolor.paintReferenceY, paintReferences: references,
       referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null, replacePhotoPaint: !!photoPartDraft?.restored,
       paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
@@ -12110,6 +12133,20 @@
       if (S.recolor.previewOn) scheduleRecolorPreview(100);
     });
     $('#recolorFlatShade').addEventListener('change', () => markProjectDirty('调整平涂明暗'));
+    $('#recolorFilterExposure').addEventListener('input', function (event) {
+      if (S.recolor.transferMode !== 'color-filter') return;
+      S.recolor.filterExposure = normalizeFilterExposure(event.target.valueAsNumber);
+      syncFilterExposure();
+      queueCompareCrops();
+      // Start periodically even during a continuous drag, and use the
+      // usual tile budget and stale-frame checks for the expensive work.
+      if (recolorWeightKey() && !S.transparent && !recolorPreviewTimer) scheduleRecolorPreview(40);
+    });
+    $('#recolorFilterExposure').addEventListener('change', () => {
+      if (S.recolor.transferMode !== 'color-filter') return;
+      markProjectDirty('调整滤镜明暗');
+      if (recolorWeightKey() && !S.transparent && recolorPreviewTimer) scheduleRecolorPreview(0);
+    });
     el.recolorPickBtn.addEventListener('click', function () {
       if (S.recolor.picking) stopRecolorPick();
       else startRecolorPick();

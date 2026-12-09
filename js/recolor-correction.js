@@ -203,7 +203,7 @@
       ColorRangeRecolor.selectiveColorTransfer(before, W, H,
         { weights: map(renderWeights), surfaceWeights: appliedWeights, automaticWeights: automaticWeights || appliedWeights, edgeSamples },
         target, replacement, { out: pixels, patchBounds: bounds, coverage, mode, paintFinish: session.paintFinish, paintShape: session.paintShape,
-          flatShade: session.flatShade, fixedPaintLight: session.fixedLightReference, originalData: original,
+          flatShade: session.flatShade, filterExposure: session.filterExposure, fixedPaintLight: session.fixedLightReference, originalData: original,
           paintReferenceY, paintReferences: map(renderReferences), referenceSpace: 'photo', regionMask, replacePhotoPaint,
           preserveLinearY: !photo, tintBase: baseTint, paintCoats: coatsBefore, materialWeights: materialBefore });
     }

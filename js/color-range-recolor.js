@@ -7444,9 +7444,8 @@
     return filterSwatchCache = { swatch, tones, bins };
   }
 
-  // Stage 2: solve for the swatch color on the original linear-light plane.
-  // Interpolation in linear RGB keeps Rec.709 Y exactly, including at shadows,
-  // high exposure and fully saturated swatches. At Y=0 or 1 only black/white fit.
+  // Stage 2: solve for the swatch color at the photo's linear-light Y,
+  // optionally scaled uniformly. Only clipped highlights lose their ratios.
   function filterToneBracket(y, tones, bins) {
     let k = bins[Math.min(filterToneSteps-1, Math.floor(y*filterToneSteps))];
     while (tones[k+4] < y && k < (filterToneSteps-1)*4) k += 4;
@@ -7454,11 +7453,11 @@
   }
 
   // Stage 3 (optional): mix selection/detail coverage in linear light, not
-  // display RGB. Both endpoints are on the same original luminance plane.
+  // display RGB. Soft edges transition from the original to the scaled Y.
   // Stage 1 (the selection) lives in the normal transfer loop above this call.
-  function filterComposite(src, k, { tones, bins }, weight) {
+  function filterComposite(src, k, { tones, bins }, weight, gain) {
     const r = linearSrgb[src[k]], g = linearSrgb[src[k+1]], b = linearSrgb[src[k+2]];
-    const y = .2126*r + .7152*g + .0722*b;
+    const y = Math.min(1,(.2126*r + .7152*g + .0722*b)*gain);
     const i = filterToneBracket(y,tones,bins);
     const t = Math.max(0, Math.min(1,(y-tones[i])/(tones[i+4]-tones[i])));
     return packRGB(
@@ -7580,6 +7579,7 @@
 
     const filterTones = filter && !opts.rendered && filterSwatchTones(packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),replaceHsl);
     const filterDetail = filter && (Number.isFinite(opts.filterDetailWeight) ? clamp(opts.filterDetailWeight,0,1) : 1);
+    const filterGain = 1 + (filter && Number.isFinite(opts.filterExposure) ? clamp(opts.filterExposure,-60,60)/100 : 0);
 
     let hueDelta = replaceHsl.h - targetHsl.h;
     if (hueDelta > 0.5) hueDelta -= 1;
@@ -7648,7 +7648,7 @@
         if (opts.rendered) {
           nr = opts.rendered[k]; ng = opts.rendered[k + 1]; nb = opts.rendered[k + 2];
         } else if (filter) {
-          const pixel = filterComposite(original,k,filterTones,transferW*filterDetail);
+          const pixel = filterComposite(original,k,filterTones,transferW*filterDetail,filterGain);
           nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
         } else {
           const r = tintBase ? (priorTint >>> 16) & 255 : original[k];

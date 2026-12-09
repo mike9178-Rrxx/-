@@ -1378,6 +1378,8 @@ input[type="range"]::-moz-range-thumb { background:white; border:1px solid #b9b7
 .recolor-advanced > summary::after, .project-swatches > summary::after { content:""; width:7px; height:7px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translate(-3px,-2px) rotate(45deg); }
 .recolor-advanced[open] > summary::after, .project-swatches[open] > summary::after { transform:translate(-3px,2px) rotate(225deg); }
 .recolor-advanced select { height:30px; }
+#recolorFilterExposure { background: linear-gradient(90deg, #242c3a var(--exposure-start, 50%), var(--accent) 0 var(--exposure-end, 50%), #242c3a 0); }
+#recolorFilterExposureValue { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 .recolor-scope-hint,.recolor-target-hint { margin-top:6px; }
 .paint-actions { display:none; padding:5px var(--inset) 13px; border-top:1px solid var(--line); background:var(--panel); flex:none; }
 .body:has(#recolorBar:not([hidden])) .paint-actions { display:block; }

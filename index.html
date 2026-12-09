@@ -593,7 +593,11 @@
             <label class="check" title="沿零件边界选漆面，保留连续阴影；关闭可对照旧版"><input type="checkbox" id="recolorPreciseSelection" checked><span class="box"></span>精准点选</label>
             <label for="recolorTransferMode">改色方式</label>
             <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="flat-paint">换漆 · 平涂</option><option value="luminance">色相微调 · 保持亮度</option><option value="color-filter">滤镜改色</option></select>
-            <p class="hint" id="recolorFilterHint" hidden>深色漆在滤镜模式下会比实物显得亮，因为明暗用的是原照片。</p>
+            <div class="field" id="recolorFilterExposureField" hidden>
+              <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
+              <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" title="只调整体明暗；大幅提亮可能使高光变白">
+            </div>
+            <p class="hint" id="recolorFilterHint" hidden>深色漆在滤镜模式下会比实物显得亮，因为明暗用的是原照片。拉低明暗可以接近深色漆的实物亮度，刻线和阴影不会丢。</p>
             <div class="field" id="recolorFlatField" hidden>
               <div class="field-top"><label for="recolorFlatShade" title="调节装甲大面的明暗，细刻线单独保留；0% 为纯色">平涂保留明暗</label><output id="recolorFlatShadeValue" for="recolorFlatShade">50%</output></div>
               <input type="range" id="recolorFlatShade" min="0" max="100" step="1" value="50">
