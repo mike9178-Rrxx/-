@@ -36,10 +36,10 @@ const parallel=fixture((x,y)=>{
   const z=x-lineOffset(y);
   return z===56||z===57||z===61||z===62?104:165+grain(x,y)*.55;
 });
-function render(kernel,input,shade=50,area=null) {
+function render(kernel,input,shade=50,area=null, {color=swatch,ref=166,target=0xa6a6a6}={}) {
   const out=area?new Uint8ClampedArray(4*(area.x1-area.x0+1)*(area.y1-area.y0+1)):input.data.slice();
-  kernel.selectiveColorTransfer(input.data,W,H,{weights:input.mask,surfaceWeights:input.mask},0xa6a6a6,swatch,{
-    out,originalData:input.data,paintReferenceY:166,mode:'paint',referenceSpace:'photo',
+  kernel.selectiveColorTransfer(input.data,W,H,{weights:input.mask,surfaceWeights:input.mask},target,color,{
+    out,originalData:input.data,paintReferenceY:ref,paintReferences:input.refs,mode:'paint',referenceSpace:'photo',
     paintFinish:true,paintShape:true,flatShade:shade,patchBounds:area
   });
   return out;
@@ -57,12 +57,47 @@ function measures(kernel,shade) {
   const track=[55,56,57,59,60,61,62,63].map(x=>mean(Array.from({length:28},(_,i)=>tone(lines,x+lineOffset(i+24),i+24))));
   return {banks,incision,contrast:Math.min(...banks)-incision,individual,gradient,spot,track,one,ramp,lines};
 }
+// Both dark swatches reported in the Windows comparison. Automatic face
+// references deliberately track each local tone, as they can in a real photo.
+const darkCases = [
+  { color:0x7a443c, target:0x929ba0, ref:151, low:94, high:204, groove:65, grain:5 },
+  { color:0x15068f, target:0x140a12, ref:18, low:14, high:88, groove:5, grain:3 },
+];
+function darkPhoto(c) {
+  const input=fixture((x,y)=>{
+    if (y>=49 && y<=50) return c.groove;
+    if (x===77 && y===22) return 250;
+    return c.low+(c.high-c.low)*(.5-.5*Math.cos(Math.PI*(x-8)/(W-17)))+grain(x,y)*c.grain/8;
+  });
+  input.refs=new Uint16Array(input.mask.length);
+  for(let i=0;i<input.refs.length;i++) input.refs[i]=Math.max(1,input.data[i*4])*256;
+  return input;
+}
+function darkMetrics(kernel,c) {
+  const input=darkPhoto(c), original=input.mask.slice();
+  const result=[0,33,100].map(strength=>render(kernel,input,strength,null,c));
+  const span=out=>mean(sampleRange(out,116,125,26,36))-mean(sampleRange(out,16,25,26,36));
+  const face=(out,x,y)=>mean(sampleRange(out,x-2,x+2,y-2,y+2));
+  const bank=(out)=>Math.min(face(out,112,45),face(out,112,54))-mean(sampleRange(out,109,115,49,50));
+  const grainOut=out=>mean(Array.from({length:15},(_,i)=>sigma(sampleRange(out,100+i,100+i,27,39))));
+  const spot=out=>Math.abs(tone(out,77,22)-(tone(out,74,22)+tone(out,80,22))/2);
+  assert.deepEqual(input.mask,original,"relief slider does not change selection");
+  assert.deepEqual(point(result[0],76,30),[(c.color>>16)&255,(c.color>>8)&255,c.color&255]);
+  for(const out of result) assert.deepEqual(point(out,7,42),point(input.data,7,42));
+  return {code:c.color.toString(16),source:span(input.data),span:result.map(span),depth:result.map(bank),
+    grain:grainOut(input.data),grain100:grainOut(result[2]),spot:spot(result[2]),result};
+}
 const root=resolve(__dirname,'..'), prior=process.env.PAINT_RELIEF_BASELINE;
 const files=['js/color-range-recolor.js','js/desktop/color-range-recolor.js'];
 // 7a15a80, with its shipped 32% (recorded on these exact fixtures).
 const recorded={contrast:13.378,gradient:22.764,individual:[.486,.506]};
 const baseline=files.map(f=>prior?measures(load(prior,f),32):recorded);
 const outputs=[];
+const olderRoot=process.env.PAINT_DARK_RELIEF_OLDER;
+const previousRoot=process.env.PAINT_DARK_RELIEF_PREVIOUS;
+const reportDark=({result,...stats})=>JSON.stringify(stats,(_,v)=>typeof v==="number"?+v.toFixed(3):v);
+for(const [label,baselinePath] of [["7a15a80",olderRoot],["974debe",previousRoot]]) if(baselinePath)
+  for(const c of darkCases) console.log(label, reportDark(darkMetrics(load(baselinePath,files[0]),c)));
 for(const [i,f] of files.entries()) {
   const kernel=load(root,f), m=measures(kernel,50), saved=measures(kernel,32), old=baseline[i];
   const rawNoise=sigma(sampleRange(crease.data,30,64)), oldSpan=old.gradient;
@@ -91,6 +126,16 @@ for(const [i,f] of files.entries()) {
     assert.deepEqual(Array.from(tile.subarray(k,k+3)),point(m.one,x,y),'tile and eager render agree at groove');
   }
   assert.deepEqual(point(m.one,7,42),point(crease.data,7,42),'unselected pixels stay unchanged');
-  outputs.push([m.one,m.ramp,m.lines]);
+  const dark=darkCases.map(c=>darkMetrics(kernel,c));
+  for(const caseResult of dark) console.log(f,reportDark(caseResult));
+  for(const d of dark) {
+    const [,weak,full]=d.span;
+    assert.ok(weak>=15 && full-weak>=25,"33% already has visible relief; 100% adds at least 25 tone codes");
+    assert.ok(full>=d.source*.70,"100% preserves at least 70% of the original broad lighting span with a dark swatch");
+    assert.ok(d.depth[1]>=40 && d.depth[2]>=40,"dark colors retain a visibly cut two-pixel groove at both strengths");
+    assert.ok(d.grain100<d.grain*.65,"even 100% keeps the lighting, not fine source noise");
+    assert.ok(d.spot<7,"100% does not bring back an isolated specular speck");
+  }
+  outputs.push([m.one,m.ramp,m.lines,...dark.flatMap(d=>d.result)]);
 }
 assert.deepEqual(...outputs);

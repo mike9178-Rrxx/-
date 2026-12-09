@@ -7807,7 +7807,7 @@
     // Same evidence as selection's groove tracing: a shallow-width trough
     // with paint on both flanks, continuing along its tangent. This probe is
     // read-only and does not let the selection grow into any missing pixel.
-    function grooveBanks(x, y, dx, dy, floor) {
+    function grooveBanks(x, y, dx, dy, floor, measuredBank = false) {
       let bank = 255, width = -1;
       for (let sign = -1; sign <= 1; sign += 2) {
         let found = 0;
@@ -7815,7 +7815,11 @@
           const a = x + sign*d*dx, b = y + sign*d*dy;
           if (!inside(a,b) || !supported(b*W+a,224)) break;
           const v = paintCode(src,4*(b*W+a));
-          if (v - floor >= 29) { found = v; width += d; break; }
+          if (v - floor >= 29) {
+            const k = 4*(b*W+a);
+            found = measuredBank ? encodeSrgb(paintLuminance(src[k],src[k+1],src[k+2])) : v;
+            width += d; break;
+          }
           if (v < floor-12) break;
         }
         if (!found) return 0;
@@ -7848,7 +7852,7 @@
             shift=next; length++;
           }
         }
-        if (length>=6) return bank;
+        if (length>=6) return grooveBanks(x,y,dx,dy,floor,true);
       }
       return 0;
     }
@@ -7968,19 +7972,23 @@
   }
 
 
-  function flatPaintTone(surface, referenceY, paintY, shapedY, amount) {
+  function flatPaintTone(surface, reference, swatch, paintY, amount) {
     if (amount === 0) return paintY;
-    const swatch = encodeSrgb(paintY);
-    const ambient = swatch + (encodeSrgb(shapedY)-swatch)*amount;
-    if (!surface.bank) return decodeSrgb(ambient);
-    // Smooth the paint, not the engraving. A deliberate 0% still gives
-    // a true color fill; a nonzero setting restores the measured relief
-    // separately instead of dragging the line up toward the paint card.
-    const bank = encodeSrgb(shapePaintTone({ y:decodeSrgb(surface.bank), crease:0 },referenceY,paintY));
-    const depth = Math.max(0,surface.bank-encodeSrgb(surface.y));
-    const recessed = swatch+(bank-swatch)*amount-depth*clamp(amount/.28,0,1);
-    const floor = Math.min(encodeSrgb(surface.y),swatch*.14);
-    return decodeSrgb(Math.max(floor,Math.min(ambient,recessed)));
+    // Transfer original lighting differences in perceptual tone codes. The
+    // physical swatch curve already attenuates those differences for dark
+    // paints; interpolating its output only makes the relief weaker again.
+    const observed = encodeSrgb(surface.y);
+    const plane = surface.bank || observed;
+    const depth = plane - observed;
+    const delta = (plane-reference)*amount - depth*Math.min(1,amount/.28);
+    // Keep the swatch at the reference and preserve the tone slope until
+    // close to a gamut limit. A soft toe/shoulder keeps detail out of clips.
+    const room = delta < 0 ? swatch : 255-swatch;
+    if (room <= 0) return paintY;
+    const knee = room*.82, remaining = room-knee;
+    const excess = Math.max(0,Math.abs(delta)-knee);
+    const shift = Math.min(knee,Math.abs(delta)) + remaining*excess/(remaining+excess);
+    return decodeSrgb(swatch+Math.sign(delta)*shift);
   }
 
   function unpaintedPhotoHighlight(original, current, k, swatch) {
@@ -8118,7 +8126,7 @@
     const darkCoatStrength = finish && sourceChroma <= 24 && sourcePeak < 76
       ? clamp((76 - sourcePeak) / 24, 0, 1) *
         clamp((paintY / Math.max(sourceSwatchY, linearSrgb[16]) - 2.5) / 3.5, 0, 1) : 0;
-    const swatchTone = darkCoatStrength ? encodeSrgb(paintY) : 0;
+    const swatchTone = darkCoatStrength || flatShade != null ? encodeSrgb(paintY) : 0;
     const paintR = linearSrgb[replaceRgb.r], paintG = linearSrgb[replaceRgb.g], paintB = linearSrgb[replaceRgb.b];
     const chromaRoom = Math.max(paintR, paintG, paintB) - paintY;
     const targetHsl = rgbToHsl(targetRgb.r, targetRgb.g, targetRgb.b, { h: 0, s: 0, l: 0 });
@@ -8239,7 +8247,7 @@
             const limitedReference = sampleY > 0 && !opts.fixedPaintLight ?
               decodeSrgb(anchorTone + .25*clamp(encodeSrgb(referenceY)-anchorTone,-14,14)) : referenceY;
             const shapeReference = Math.max(limitedReference,linearSrgb[1]);
-            const mappedY = surface ? shapePaintTone(surface,shapeReference,paintY) :
+            const mappedY = flatShade != null ? paintY : surface ? shapePaintTone(surface,shapeReference,paintY) :
               finish ? finishPaintTone(quietY, rimY, paintY, photo) : paintLinearTone(observedY, rimY, paintY, photo);
             const basePaintY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
             // A pale highlight or separately appended light panel should
@@ -8247,7 +8255,7 @@
             const localBalance = darkCoatStrength && !surface?.crease && flatShade == null && darkCoatStrength *
               clamp((linearSrgb[122] - observedY) / (linearSrgb[122] - linearSrgb[90]), 0, 1);
             const paintedY = flatShade != null ?
-              flatPaintTone(surface,shapeReference,paintY,basePaintY,flatShade) :
+              flatPaintTone(surface,opts.fixedPaintLight ? encodeSrgb(referenceY) : anchorTone,swatchTone,paintY,flatShade) :
               localBalance ? balanceDarkCoat(basePaintY, swatchTone, localBalance) : basePaintY;
             // Keep the swatch tint until a channel runs out of headroom, then
             // move towards neutral at the same luminance rather than clip channels.
