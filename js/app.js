@@ -64,6 +64,7 @@
         workerImagePosts: 0, workerContextPosts: 0, workerContextBytes: 0
       },
       tolerance: 40,
+      thresholds: null,       // In simple mode each channel inherits tolerance.
       coverage: 70,           // 明暗选取范围：同色亮部和暗部的纳入程度
       restrict: false,        // Restrict To Region / Localized Color Clusters
       picking: false,
@@ -347,6 +348,9 @@
     recolorRestrictControl: $('#recolorRestrictControl'),
     recolorTolerance: $('#recolorTolerance'),
     recolorToleranceVal: $('#recolorToleranceVal'),
+    splitTolerance: $('#recolorSplitTolerance'),
+    thresholdFields: $('#recolorThresholdFields'),
+    selectedPixels: $('#recolorSelectedPixels'),
     recolorCoverage: $('#recolorCoverage'),
     recolorCoverageVal: $('#recolorCoverageVal'),
     chkRecolorRestrict: $('#chkRecolorRestrict'),
@@ -869,6 +873,7 @@
       recolor: { tolerance: S.recolor.tolerance, coverage: S.recolor.coverage, restrict: S.recolor.restrict, scope: S.recolor.scope, dirty: S.recolor.dirty, transferMode: S.recolor.transferMode, edgeExpand: S.recolor.edgeExpand, materialReferenceY: S.recolor.materialReferenceY },
       redoHistory: S.redo.map(history)
     };
+    Object.assign(settings.recolor, S.recolor.thresholds);
     settings.recolor.includeBackground = S.recolor.includeBackground;
     if (S.recolor.backgroundEdits.length)
       settings.recolor.backgroundEdits = S.recolor.backgroundEdits.map(edit => ({ ...edit }));
@@ -1241,6 +1246,8 @@
       S.recolor.edgeExpand = clamp(Math.round(+settings.recolor.edgeExpand || 0), 0, 2);
       S.recolor.materialReferenceY = Number.isFinite(settings.recolor.materialReferenceY) ? settings.recolor.materialReferenceY : null;
       if (Number.isFinite(settings.recolor.tolerance)) S.recolor.tolerance = clamp(settings.recolor.tolerance, 0, 100);
+      S.recolor.thresholds = thresholdControls.some(({ key }) => Number.isFinite(settings.recolor[key]))
+        ? readRecolorThresholds(settings.recolor) : null;
       if (Number.isFinite(settings.recolor.coverage)) S.recolor.coverage = clamp(settings.recolor.coverage, 0, 100);
       if (typeof settings.recolor.restrict === 'boolean') S.recolor.restrict = settings.recolor.restrict;
     }
@@ -3977,6 +3984,20 @@
 
   /* ===================== 选择性改色（ColorRangeRecolor） ===================== */
   const RECOLOR_DEFAULT_TOLERANCE = 40;
+  const thresholdControls = [['hueTolerance', 'recolorHue'], ['satTolerance', 'recolorSat'], ['lightTolerance', 'recolorLight']]
+    .map(([key, id]) => ({ key, input: document.getElementById(id), output: $('output[for="' + id + '"]') }));
+
+  function readRecolorThresholds(source) {
+    return Object.fromEntries(thresholdControls.map(({ key }) =>
+      [key, Number.isFinite(source[key]) ? clamp(source[key], 0, 100) : S.recolor.tolerance]));
+  }
+
+  function recolorToleranceKey() {
+    const t = S.recolor.thresholds;
+    if (!t) return S.recolor.tolerance;
+    if (t.hueTolerance === t.satTolerance && t.hueTolerance === t.lightTolerance) return t.hueTolerance;
+    return [t.hueTolerance, t.satTolerance, t.lightTolerance].join(',');
+  }
   const RECOLOR_SCOPE_LABELS = { local: '单块装甲', region: '框内同色', global: '全图同色' };
   function normalizeRecolorScope(scope) {
     return scope === 'region' || scope === 'global' ? scope : 'local';
@@ -4627,6 +4648,7 @@
     S.recolor.target = null;
     S.recolor.targetHex = '';
     S.recolor.tolerance = RECOLOR_DEFAULT_TOLERANCE;
+    S.recolor.thresholds = null;
     S.recolor.coverage = 70;
     S.recolor.scope = 'local';
     S.recolor.restrict = false;
@@ -4690,6 +4712,22 @@
     el.recolorTolerance.value = tol;
     el.recolorToleranceVal.textContent = tol;
     paintRange(el.recolorTolerance);
+    const thresholds = S.recolor.thresholds;
+    el.splitTolerance.checked = !!thresholds;
+    el.splitTolerance.disabled = frozen;
+    el.thresholdFields.hidden = !thresholds;
+    el.recolorTolerance.closest('.field').hidden = !!thresholds;
+    if (thresholds) {
+      for (const { key, input, output } of thresholdControls) {
+        input.value = thresholds[key];
+        output.value = thresholds[key];
+        input.disabled = frozen;
+        paintRange(input);
+      }
+      $('#resetRecolorThresholds').disabled = frozen;
+    }
+    el.selectedPixels.hidden = !hasTarget;
+    el.selectedPixels.textContent = S.recolor.maskPending ? '正在计算选中像素…' : '已选 ' + S.recolor.count.toLocaleString('zh-CN') + ' 像素';
 
     const cov = S.recolor.coverage;
     el.recolorCoverage.value = cov;
@@ -5475,6 +5513,7 @@
       includeBackground: S.recolor.scope === 'global' && S.recolor.includeBackground,
       photoBackgroundEdits: S.recolor.backgroundEdits,
       tolerance: S.recolor.tolerance, coverage: S.recolor.coverage,
+      ...S.recolor.thresholds,
       edgeExpand: S.recolor.edgeExpand,
       materialWeights: S.recolor.materialWeights,
       materialReferenceY: S.recolor.materialReferenceY, exclusionMask,
@@ -5780,16 +5819,22 @@
     }, delay == null ? 80 : delay);
   }
 
-  function scheduleRecolorRebuild(delay) {
+  let thresholdPreviewRequest = -1;
+  function scheduleRecolorRebuild(delay, resumePreview = false) {
     if (S.recolor.frozen) return;
     S.recolor.coreWeights = null;
     invalidateRecolorWork(false);
+    if (resumePreview) thresholdPreviewRequest = recolorRequest;
     clearTimeout(recolorRebuildTimer);
     S.recolor.maskPending = true;
     updateRecolorUI();
     recolorRebuildTimer = setTimeout(function () {
       recolorRebuildTimer = 0;
-      refreshRecolorSelection();
+      const job = refreshRecolorSelection(resumePreview);
+      if (resumePreview) {
+        const id = thresholdPreviewRequest = recolorRequest;
+        job.finally(() => { if (thresholdPreviewRequest === id) thresholdPreviewRequest = -1; });
+      }
     }, delay == null ? 110 : delay);
   }
 
@@ -5850,7 +5895,7 @@
 
   function automaticEdgeContext() {
     const r = S.recolor;
-    return [r.tolerance, r.coverage, r.edgeExpand, recolorRestricted(), recolorArrayId(recolorSearchRegion()),
+    return [recolorToleranceKey(), r.coverage, r.edgeExpand, recolorRestricted(), recolorArrayId(recolorSearchRegion()),
       recolorArrayId(r.backgroundEdits), recolorArrayId(r.materialWeights)].join('/');
   }
 
@@ -7206,7 +7251,7 @@
   // one replaces its colour, including at partially covered edge pixels.
   function currentTintKey() {
     const r = S.recolor;
-    const key = [r.target, r.coverage, r.scope, r.tolerance, r.edgeExpand, recolorRestricted(), r.tintGroup || 0].join('/');
+    const key = [r.target, r.coverage, r.scope, recolorToleranceKey(), r.edgeExpand, recolorRestricted(), r.tintGroup || 0].join('/');
     return photoProtectionMask ? key + '/' + S.photoProtections.filter(part => part.enabled).map(part => part.id).join(',') : key;
   }
 
@@ -11852,20 +11897,29 @@
       if (S.recolor.picking) stopRecolorPick();
       else startRecolorPick();
     });
-    el.recolorTolerance.addEventListener('input', function () {
-      if (S.recolor.frozen) return updateRecolorUI();
-      S.recolor.tolerance = clamp(+el.recolorTolerance.value, 0, 100);
-      el.recolorToleranceVal.textContent = S.recolor.tolerance;
-      paintRange(el.recolorTolerance);
-      if (S.recolor.target != null) {
-        // 保留最近完成的范围，应用需等新范围完成或被冻结。
+    function changeThresholds(update) {
+      const r = S.recolor;
+      if (r.frozen) return updateRecolorUI();
+      const before = recolorToleranceKey();
+      update(r);
+      if (r.target != null && before !== recolorToleranceKey()) {
+        const resume = r.previewOn || thresholdPreviewRequest === recolorRequest;
         clearRecolorPreviewLayers();
         setRecolorStatus('正在计算颜色范围…');
-        scheduleRecolorRebuild(130);
-      } else {
-        updateRecolorUI();
-      }
+        scheduleRecolorRebuild(130, resume);
+      } else updateRecolorUI();
       markProjectDirty('调整颜色容差');
+    }
+    el.recolorTolerance.addEventListener('input', () => changeThresholds(r => { r.tolerance = +el.recolorTolerance.value; }));
+    el.splitTolerance.addEventListener('change', () => changeThresholds(r => {
+      r.thresholds = el.splitTolerance.checked ? readRecolorThresholds(r) : null;
+    }));
+    for (const { key, input } of thresholdControls) {
+      input.addEventListener('input', () => changeThresholds(r => { if (r.thresholds) r.thresholds[key] = +input.value; }));
+    }
+    $('#resetRecolorThresholds').addEventListener('click', () => {
+      changeThresholds(r => { r.tolerance = RECOLOR_DEFAULT_TOLERANCE; r.thresholds = null; });
+      el.splitTolerance.focus();
     });
     el.recolorCoverage.addEventListener('input', function () {
       if (S.recolor.frozen) return updateRecolorUI();

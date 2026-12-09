@@ -777,6 +777,8 @@ body:is([data-active-workflow="recolor"], [data-active-tool="recolor"]) .photo-p
 .recolor-advanced[open] > summary { margin-bottom: 10px; }
 .recolor-advanced > label:not(.check) { display: block; margin: 8px 0 4px; }
 .recolor-advanced > select { width: 100%; }
+#recolorThresholdFields { padding-inline-start: 10px; border-inline-start: 2px solid var(--line); }
+#recolorThresholdFields output, #recolorSelectedPixels { font-variant-numeric: tabular-nums; }
 .recolor-restrict[hidden] { display: none; }
 .recolor-restrict {
   margin-top: 11px;

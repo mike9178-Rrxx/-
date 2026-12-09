@@ -566,6 +566,23 @@
               <div class="field-top"><label for="recolorTolerance">颜色容差</label><span id="recolorToleranceVal">40</span></div>
               <input type="range" id="recolorTolerance" min="0" max="100" step="1" value="40">
             </div>
+            <label class="check"><input type="checkbox" id="recolorSplitTolerance" aria-controls="recolorThresholdFields"><span class="box"></span>高级阈值</label>
+            <div id="recolorThresholdFields" hidden>
+              <div class="field">
+                <div class="field-top"><label for="recolorHue">色相容差</label><output for="recolorHue">40</output></div>
+                <input type="range" id="recolorHue" min="0" max="100" value="40">
+              </div>
+              <div class="field">
+                <div class="field-top"><label for="recolorSat">饱和度容差</label><output for="recolorSat">40</output></div>
+                <input type="range" id="recolorSat" min="0" max="100" value="40">
+              </div>
+              <div class="field">
+                <div class="field-top"><label for="recolorLight">明度容差</label><output for="recolorLight">40</output></div>
+                <input type="range" id="recolorLight" min="0" max="100" value="40">
+              </div>
+              <button type="button" class="btn ghost small" id="resetRecolorThresholds" title="恢复颜色容差 40，使用单个滑条">恢复默认</button>
+            </div>
+            <p class="hint" id="recolorSelectedPixels" role="status" hidden></p>
             <div class="field">
               <div class="field-top"><label for="recolorCoverage">明暗选取范围</label><span id="recolorCoverageVal">70</span></div>
               <input type="range" id="recolorCoverage" min="0" max="100" step="1" value="70" title="调整同种漆面中参与换漆的明暗范围">

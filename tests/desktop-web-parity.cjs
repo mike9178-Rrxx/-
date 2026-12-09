@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { performance } = require('node:perf_hooks');
+require('./recolor-thresholds.cjs');
 
 const root = path.resolve(__dirname, '..');
 

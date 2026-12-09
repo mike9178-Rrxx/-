@@ -20,6 +20,10 @@
 
   const clamp = function (v, a, b) { return v < a ? a : (v > b ? b : v); };
 
+  function toleranceFraction(value, fallback) {
+    return (value == null || !Number.isFinite(+value) ? fallback : clamp(+value, 0, 100)) / 100;
+  }
+
   // Color Range Selection 的连通域清理缓冲区（按图像尺寸复用）
   let ccSeen = null;
   let ccQueue = null;
@@ -133,7 +137,6 @@
     const target = toRgb(opts.target);
     const tolerance = clamp(opts.tolerance == null ? 40 : +opts.tolerance, 0, 100);
     const coverage = clamp(opts.coverage == null ? 70 : +opts.coverage, 0, 100);
-    const t = tolerance / 100;
     const restrict = !!opts.restrict;
     const regionMask = opts.regionMask || null;
 
@@ -150,12 +153,12 @@
     const targetL = targetHsl.l;
 
     // Tolerance 0 时仍然接受轻微噪点；100 时接近全图。
-    const hueTol = 0.018 + 0.18 * t;     // 色相阈值（单位：圈）
-    const satTol = 0.03 + 0.56 * t;      // 饱和度阈值（变鲜艳方向更严格）
+    const hueTol = 0.018 + 0.18 * toleranceFraction(opts.hueTolerance, tolerance);
+    const satTol = 0.03 + 0.56 * toleranceFraction(opts.satTolerance, tolerance);
     const desatTol = satTol * 2.2;       // 高光会让颜色变淡，允许更大的降饱和
     // 覆盖力度通过“局部生长 + 小洞填补”实现，而不是全局放大颜色阈值，
     // 否则背景里的孤立噪点也会被一起收进线框。
-    const lightTol = 0.06 + 0.70 * t;
+    const lightTol = 0.06 + 0.70 * toleranceFraction(opts.lightTolerance, tolerance);
     const lightWeight = 0.3;
     const fullDist = 0.8;                // 以内 100% 选中
     const edgeDist = 1.18;               // 以外完全不选，中间做平滑羽化
@@ -1949,13 +1952,16 @@
       if (!scanRanges.length) { result.reason = 'no-region'; return result; }
     }
 
-    const t = tolerance / 100, c = coverage / 100;
+    const light = toleranceFraction(opts.lightTolerance, tolerance);
+    const sat = toleranceFraction(opts.satTolerance, tolerance);
+    const hue = toleranceFraction(opts.hueTolerance, tolerance);
+    const c = coverage / 100;
     const sampleY = luminance(target.r, target.g, target.b);
-    // Tolerance sets both limits. Coverage widens the usable tonal range inside the edge barrier.
-    const tonalLimit = 8 + 99 * t + 14 * c;
-    const chromaLimit = 5 + 75 * t;
-    const edgeLimit = 7 + 58 * t;
-    const edgeChromaLimit = 5 + 32 * t;
+    const tonalLimit = 8 + 99 * light + 14 * c;
+    const chromaLimit = 5 + 75 * sat;
+    // canCross tests the luminance jump and the opponent-channel step separately.
+    const edgeLimit = 7 + 58 * light;
+    const edgeChromaLimit = 5 + 32 * hue;
     const N = W * H;
     const tileColumns = Math.ceil(W / 256);
     const touched = storage.array(Uint8Array, tileColumns * Math.ceil(H / 256));
@@ -2001,14 +2007,15 @@
     }
 
     // Structural contours are not relaxed by an unusually wide color slider.
-    const trustedT = Math.min(t, .4), trustedC = Math.min(c, .7);
+    const trustedLight = Math.min(light, .4), trustedC = Math.min(c, .7);
+    const trustedSat = Math.min(sat, .4), trustedHue = Math.min(hue, .4);
     const trustedLimits = {
-      tonal: 8 + 99 * trustedT + 14 * trustedC, chroma: 5 + 75 * trustedT,
-      edge: 7 + 58 * trustedT, edgeChroma: 5 + 32 * trustedT
+      tonal: 8 + 99 * trustedLight + 14 * trustedC, chroma: 5 + 75 * trustedSat,
+      edge: 7 + 58 * trustedLight, edgeChroma: 5 + 32 * trustedHue
     };
     const requestedLimits = { tonal: tonalLimit, chroma: chromaLimit, edge: edgeLimit, edgeChroma: edgeChromaLimit };
-    const widerThanTrusted = t > trustedT || c > trustedC;
-    const evidence = opts.structureAware !== false && t >= .1
+    const widerThanTrusted = light > trustedLight || sat > trustedSat || hue > trustedHue || c > trustedC;
+    const evidence = opts.structureAware !== false && Math.max(light, sat, hue) >= .1
       ? selectionEvidence(src, W, H, readable, trustedLimits.edge, trustedLimits.edgeChroma, !wide, storage) : null;
     const autoScope = !wide && opts.structureAware !== false && !opts.restrict && !opts.coreWeights;
     const field = !wide && evidence && !opts.restrict
@@ -2187,7 +2194,7 @@
       const ref = mixedAnchor==null ? (seed.target == null ? target : toRgb(seed.target)) :
         {r:src[4*mixedAnchor],g:src[4*mixedAnchor+1],b:src[4*mixedAnchor+2]};
       const face = autoScope && localBoundaryModel && evidence && allowGradualShading &&
-        trustedT >= .28 && mixedAnchor == null && !seed.wholePart && !seed.sampleAnchor &&
+        trustedLight >= .28 && mixedAnchor == null && !seed.wholePart && !seed.sampleAnchor &&
         !seed.detailDirection ? bevelPaintReference(clicked,ref) : null;
       const packed = face ? packRGB(face.r,face.g,face.b) : packRGB(ref.r,ref.g,ref.b);
       if (!seedGroups.has(packed)) seedGroups.set(packed, []);
@@ -2880,6 +2887,10 @@
       const refRG = ref.r - ref.g, refBG = ref.b - ref.g;
       const refSum = ref.r + ref.g + ref.b;
       const refChroma = Math.max(ref.r, ref.g, ref.b) - Math.min(ref.r, ref.g, ref.b);
+      // A wide search can start a new component without ever crossing its seam.
+      // Distance to the sampled pigment ray discounts changes in pigment strength.
+      const checkHue = hue < sat && refChroma >= 8;
+      const hueBand = (5 + 75 * hue) * (Math.abs(refRG) + Math.abs(refBG));
       const weakTint = refChroma <= Math.max(25, refY * .22);
       // The ordinary colour window on dim, weakly tinted paint can include a
       // joint at half the sampled light level. Its boundary needs independent
@@ -2892,8 +2903,8 @@
       const relativeBG = useRelativeChroma ? refBG / refSum : 0;
       // A few RGB levels of quantization matter more on a dark sample. Allow
       // a bounded ratio error only while both pixels still carry chroma.
-      const relativeBand = (.04 + .075 * trustedT + .03 * clamp((144 - refSum) / 56, 0, 1)) * chromaConfidence(refSum);
-      const neighborBand = .04 + .10 * trustedT;
+      const relativeBand = (.04 + .075 * trustedSat + .03 * clamp((144 - refSum) / 56, 0, 1)) * chromaConfidence(refSum);
+      const neighborBand = .04 + .10 * trustedHue;
       // A specular highlight adds light while retaining the tint direction.
       const referenceChroma2 = refRG * refRG + refBG * refBG;
       const quantizationMargin = 3 * Math.sqrt(referenceChroma2);
@@ -2913,7 +2924,7 @@
         if (chroma < Math.max(28, qy * .32) || Math.abs(slope) > limits.edge * .53) return false;
         const projection = qrg * refRG + qbg * refBG;
         if (projection <= 0 || Math.abs(qrg * refBG - qbg * refRG) >
-            projection * (.22 + .23 * trustedT) + quantizationMargin) return false;
+            projection * (.22 + .23 * trustedHue) + quantizationMargin) return false;
         const step = q - p, alongX = Math.abs(step) === 1;
         const axis = alongX ? p % W : Math.floor(p / W), span = alongX ? W : H;
         const across = alongX ? W : 1;
@@ -2960,6 +2971,9 @@
       function eligible(p, y, rg, bg, relative, confidence, limits) {
         if ((opts.coreWeights && !opts.coreWeights[p]) || !allowed(p)) return false;
         if (Math.abs(y - refY) > limits.tonal * confidence) return false;
+        if (checkHue && Math.abs(rg * refBG - bg * refRG) > hueBand * confidence) return false;
+        if (checkHue && rg * refRG + bg * refBG < 0 &&
+            Math.max(Math.abs(rg - refRG), Math.abs(bg - refBG)) > (5 + 75 * hue) * confidence) return false;
         if (relative) {
           if (!useRelativeChroma) return false;
           const sum = 3 * src[p * 4 + 1] + rg + bg;
@@ -2976,8 +2990,8 @@
         // shade, even where each of the intervening channel steps is small.
         const paintChroma = refChroma * Math.min(1, y / Math.max(refY, 1));
         if (evidence && weakTint && chroma >= 28 &&
-            chroma - paintChroma > 8 + 10 * trustedT + Math.max(0, y - refY) * .25) return false;
-        return !(refChroma >= 4 && refChroma <= 28 && chroma <= 2 && y < refY - 24 - 18 * trustedT);
+            chroma - paintChroma > 8 + 10 * trustedSat + Math.max(0, y - refY) * .25) return false;
+        return !(refChroma >= 4 && refChroma <= 28 && chroma <= 2 && y < refY - 24 - 18 * trustedLight);
       }
       function supportedNeutralStep(q, qy, qrg, qbg, limits) {
         // Chroma subsampling can flip a pale surface's tint without a step in
@@ -3631,7 +3645,7 @@
         }
         let clipped = false;
         if (autoScope) {
-          if (localBoundaryModel && allowGradualShading && evidence && !wholePart && trustedT >= .28) {
+          if (localBoundaryModel && allowGradualShading && evidence && !wholePart && trustedLight >= .28) {
             written = yield* extendPigmentRamp(written, trustedLimits);
           }
           const provisional = written;
@@ -3714,7 +3728,7 @@
           if (localBoundaryModel && !opts.coreWeights && !wholePart && !scope.clipped) {
             written = yield* extendThinStroke(start, written, trustedLimits);
           }
-          if (autoScope && evidence && allowGradualShading && localBoundaryModel && !wholePart && trustedT >= .28) {
+          if (autoScope && evidence && allowGradualShading && localBoundaryModel && !wholePart && trustedLight >= .28) {
             if (!scope.clipped) written = yield* extendSmallFold(start, written, trustedLimits);
             written = yield* finishContinuousShade(start, written, trustedLimits);
           }
@@ -3728,10 +3742,10 @@
             ownerTargets.push(ref);
             diagnostics.componentCount++;
           }
-          if (!scope.clipped && evidence && !opts.coreWeights && trustedT >= .28 && refChroma >= 24 && refY >= 65) {
+          if (!scope.clipped && evidence && !opts.coreWeights && trustedLight >= .28 && refChroma >= 24 && refY >= 65) {
             yield* collectReflections(written, requestedLimits, owner);
           }
-          if (evidence && !opts.coreWeights && trustedT >= .2 && opts.repairStructure !== false) {
+          if (evidence && !opts.coreWeights && trustedLight >= .2 && opts.repairStructure !== false) {
             written = yield* repairScopeStructure(written, start, trustedLimits);
           }
           function join(p, weight) {
