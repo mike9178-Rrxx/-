@@ -56,7 +56,7 @@
       transferMode: 'paint',
       scope: 'local',
       includeBackground: true, showBackground: false, backgroundEdits: [], backgroundMode: '',
-      edgeExpand: 0, coreWeights: null,
+      edgeExpand: 2, coreWeights: null,
       materialWeights: null, pendingMaterialWeights: null, materialCount: 0, pendingMaterialCount: 0, materialReferenceY: null, paintReferenceY: null, exclusionMask: null,
       paintCoats: null,       // Last swatch (RGB) and confirmed coverage (high byte) at each painted pixel.
       requestId: 0, imageVersion: 0, backend: '', timings: {
@@ -1252,7 +1252,7 @@
       S.recolor.scope = normalizeRecolorScope(settings.recolor.scope);
       S.recolor.transferMode = settings.recolor.transferMode === 'luminance' ? 'luminance' : 'paint';
       S.recolor.tintGroup = Number.isSafeInteger(settings.recolor.tintGroup) ? settings.recolor.tintGroup : 0;
-      S.recolor.edgeExpand = clamp(Math.round(+settings.recolor.edgeExpand || 0), 0, 2);
+      S.recolor.edgeExpand = clamp(Math.round(+settings.recolor.edgeExpand || 0), 0, 5);
       S.recolor.materialReferenceY = Number.isFinite(settings.recolor.materialReferenceY) ? settings.recolor.materialReferenceY : null;
       if (Number.isFinite(settings.recolor.tolerance)) S.recolor.tolerance = clamp(settings.recolor.tolerance, 0, RECOLOR_MAX_TOLERANCE);
       S.recolor.thresholds = thresholdControls.some(({ key }) => Number.isFinite(settings.recolor[key]))
@@ -11983,7 +11983,7 @@
     $('#recolorNewMaterial').addEventListener('click', newMaterialGroup);
     $('#recolorEdgeExpand').addEventListener('change', function (event) {
       if (S.recolor.frozen) return updateRecolorUI();
-      S.recolor.edgeExpand = clamp(+event.target.value || 0, 0, 2);
+      S.recolor.edgeExpand = clamp(+event.target.value || 0, 0, 5);
       if (S.recolor.target != null) refreshRecolorSelection();
       markProjectDirty('调整边缘补选');
     });
@@ -12778,7 +12778,7 @@
       },
       setEdgeExpand: function (v) {
         if (S.recolor.frozen) return;
-        S.recolor.edgeExpand = clamp(Math.round(+v || 0), 0, 2);
+        S.recolor.edgeExpand = clamp(Math.round(+v || 0), 0, 5);
         if (S.recolor.target != null) return refreshRecolorSelection();
         updateRecolorUI();
       },

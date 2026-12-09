@@ -859,7 +859,12 @@
 
   function* recoverEdges(src, W, H, core, opts, corePixels, storage, sparseOutput = false) {
     const requestedDepth = opts.edgeDepth == null ? +opts.edgeExpand || 0 : +opts.edgeDepth;
-    const depth = clamp(Math.round(requestedDepth), 0, opts.adaptiveEdgeBand ? 4 : 2);
+    const explicit = +opts.edgeExpand || 0;
+    const mixedDepth = explicit > 2 || (explicit > 0 && opts.preciseSelection === true)
+      ? clamp(Math.round(requestedDepth), 0, 5) : 0;
+    // Keep automatic and legacy recovery unchanged at their existing settings.
+    const depth = mixedDepth ? (opts.preciseSelection === true ? 0 : 2)
+      : clamp(Math.round(requestedDepth), 0, opts.adaptiveEdgeBand ? 4 : 2);
     // A public refinement returns its own buffer. Internal refinement only
     // copies the immutable anchor mask when a ray actually writes a change.
     const internal = !!storage;
@@ -871,7 +876,7 @@
     let setWeight = pixelWriter(weights);
     const added = [];
     let edgeSamples = null;
-    if (!depth) return { weights: weights, added: added };
+    if (!depth && !mixedDepth) return { weights: weights, added: added };
     const sample = toRgb(opts.target);
     let sh = rgbToHsl(sample.r, sample.g, sample.b);
     const region = opts.restrict ? opts.regionMask : null;
@@ -933,6 +938,94 @@
     }
     const ownerAt = opts.ownerAt || (opts.owners && (p => opts.owners[p]));
     const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+    const maxDelta = (a, b) => Math.max(Math.abs(a[0]-b[0]), Math.abs(a[1]-b[1]), Math.abs(a[2]-b[2]));
+    const visible = p => p >= 0 && src[p * 4 + 3] >= alphaMin;
+    const mayMix = p => visible(p) && (!region || region[p]) &&
+      (!opts.exclusionMask || !opts.exclusionMask[p]) &&
+      (opts.allowMixedRepair ? opts.allowMixedRepair(p) : !opts.allowRepair || opts.allowRepair(p));
+
+    function conflicts(q, anchor) {
+      if (!ownerAt) return false;
+      const owner = p => opts.ownerRoot ? opts.ownerRoot(ownerAt(p)) : ownerAt(p);
+      const selected = owner(anchor), x = q % W, y = (q / W) | 0;
+      return dirs.some(([dx, dy]) => {
+        const n = at(x + dx, y + dy);
+        return n >= 0 && coreAt(n) && owner(n) !== selected;
+      });
+    }
+
+    function writeEdge(q, anchor, weight) {
+      if (weight <= weightAt(q)) return;
+      if (!weightAt(q)) added.push(q, anchor);
+      if (patches) patches.set(q, weight);
+      else {
+        if (weights === core) {
+          weights = copyWeightMap(core, storage);
+          weightAt = pixelReader(weights);
+          setWeight = pixelWriter(weights);
+        }
+        setWeight(q, weight);
+      }
+      if (weight < 255) {
+        edgeSamples ||= sparseOutput || core instanceof PixelTiles ? new PixelTiles(Uint32Array, W, H, storage) : storage.array(Uint32Array, W * H);
+        const sample = edgeSample(src, anchor, weight);
+        if (edgeSamples instanceof PixelTiles) edgeSamples.set(q, sample);
+        else edgeSamples[q] = sample;
+      }
+    }
+
+    // Find the first real exterior colour, not an arbitrary point on a ramp.
+    // It is either a stable flat neighbour or the dark centre of a groove.
+    // Look ahead even at 2px so the inferred weights do not change with the menu setting.
+    function recoverMixedRay(p, x, y, dx, dy, a) {
+      const ray = (d, side = 0) => at(x + dx * d - dy * side, y + dy * d + dx * side);
+      const strip = [];
+      if (maxDelta(a, rgb(ray(-1))) > 18/255) return;
+      for (let d = 1; d <= 6; d++) {
+        const q = ray(d), next = ray(d + 1);
+        if (!visible(q) || coreAt(q)) return;
+        if (!visible(next)) return;
+        const b = rgb(q), after = rgb(next);
+        const flat = !coreAt(next) && maxDelta(b, after) <= 6/255;
+        const recess = !coreAt(next) && Y(b) <= Y(a) * .5 && Y(after) - Y(b) >= 8/255 &&
+          strip.length && Y(rgb(strip[strip.length - 1])) - Y(b) >= 8/255;
+        if (!flat && !recess) {
+          strip.push(q);
+          continue;
+        }
+        if (!strip.length || maxDelta(a, b) < 30/255) return;
+        const axis = a.map((v, i) => v - b[i]);
+        const power = axis.reduce((sum, v) => sum + v * v, 0);
+        function amount(c) {
+          const t = c.reduce((sum, v, i) => sum + (v - b[i]) * axis[i], 0) / power;
+          if (t < .10 || t > .94 || maxDelta(c, b.map((v, i) => v + t * axis[i])) > 16/255 ||
+              Math.min(maxDelta(c, a), maxDelta(c, b)) < 8/255) return 0;
+          return t;
+        }
+        if (!flat && !amount(after)) return;
+        const weights = [];
+        let previous = 1;
+        for (let i = 0; i < strip.length; i++) {
+          const t = amount(rgb(strip[i]));
+          if (!t || t > previous - .025) return;
+          previous = t;
+          weights.push(Math.round(255 * t));
+        }
+        for (let i = 0; i < Math.min(mixedDepth, strip.length); i++) {
+          const pixel = strip[i];
+          if (!mayMix(pixel) || conflicts(pixel, p)) return;
+          // Disallow isolated lookalikes, allowing 1px lateral steps on diagonal outlines.
+          const c = rgb(pixel);
+          const supported = [-1, 1].some(side => [-1, 0, 1].some(step => {
+            const n = ray(i + 1 + step, side);
+            return visible(n) && !coreAt(n) && maxDelta(c, rgb(n)) <= 14/255;
+          }));
+          if (!supported) return;
+          writeEdge(pixel, p, weights[i]);
+        }
+        return; // the outside endpoint is never written
+      }
+    }
 
     const anchorHsl = opts.ownerTargets && opts.ownerTargets.map(ref => rgbToHsl(ref.r, ref.g, ref.b));
     function* rasterPixels() {
@@ -942,7 +1035,7 @@
       }
     }
     // Each ray is anchored two pixels deep in the original trusted core. No repeated dilation.
-    for (const p of corePixels || rasterPixels()) {
+    if (depth) for (const p of corePixels || rasterPixels()) {
       if (p === -1) { yield; continue; }
       if (++work % 256 === 0) yield;
       const x = p % W, y = (p / W) | 0;
@@ -953,7 +1046,8 @@
       const a = rgb(p);
       for (const [dx,dy] of dirs) {
         const first=at(x+dx,y+dy),inner=at(x-dx,y-dy);
-        if (!allowed(first) || coreAt(first) || inner<0 || !coreAt(inner)) continue;
+        if (first < 0 || coreAt(first) || inner < 0 || !coreAt(inner)) continue;
+        if (!allowed(first)) continue;
         const inside=rgb(inner);
         if (!samePaint(inside,a,false)) continue;
         const strip=[];
@@ -1000,15 +1094,7 @@
             if(allowed(n)&&anchor>=0&&coreAt(anchor)&&(samePaint(rgb(anchor),rgb(n),ring===2)||(mixedOnly&&mixture(rgb(anchor),rgb(n),outside))))support++;
           }
           if(support<(ring===2?2:1))continue;
-          if(ownerAt) {
-            let conflict=false;
-            const owner = opts.ownerRoot ? opts.ownerRoot(ownerAt(p)) : ownerAt(p);
-            for (const [nx, ny] of dirs) {
-              const n = at(q % W + nx, ((q / W) | 0) + ny);
-              if (n >= 0 && coreAt(n) && (opts.ownerRoot ? opts.ownerRoot(ownerAt(n)) : ownerAt(n)) !== owner) conflict = true;
-            }
-            if(conflict)continue;
-          }
+          if (conflicts(q, p)) continue;
           let weight=mixedOnly?Math.round(mixedOnly*255):255;
           // Only soften a demonstrated mixture, not every confirmed paint edge.
           const v=a.map((n,i)=>n-outside[i]),den=v.reduce((sum,n)=>sum+n*n,0);
@@ -1016,24 +1102,23 @@
           const residual=Math.hypot(...c.map((n,i)=>n-(outside[i]+mix*v[i])));
           const relativeChroma=(chroma(c)/Math.max(Y(c),0.04))/(chroma(a)/Math.max(Y(a),0.04));
           if(hasOutside && chroma(a)>0.10 && mix>0.25 && mix<0.92 && residual<0.025 && relativeChroma<0.78 && !samePaint(a,outside,false))weight=Math.round(mix*255);
-          if (weight <= weightAt(q)) continue;
-          if (!weightAt(q)) added.push(q, p);
-          if (patches) patches.set(q, weight);
-          else {
-            if (weights === core) {
-              weights = copyWeightMap(core, storage);
-              weightAt = pixelReader(weights);
-              setWeight = pixelWriter(weights);
-            }
-            setWeight(q, weight);
-          }
-          if (weight < 255) {
-            edgeSamples ||= sparseOutput || core instanceof PixelTiles ? new PixelTiles(Uint32Array, W, H, storage) : storage.array(Uint32Array, W * H);
-            const sample = edgeSample(src, p, weight);
-            if (edgeSamples instanceof PixelTiles) edgeSamples.set(q, sample);
-            else edgeSamples[q] = sample;
-          }
+          writeEdge(q, p, weight);
         }
+      }
+    }
+    // Finish legacy repair first: the wider band cannot change its anchors
+    // or the weights it already wrote. In precise mode only this pass runs.
+    if (mixedDepth) for (const p of corePixels || rasterPixels()) {
+      if (p === -1) { yield; continue; }
+      if (++work % 256 === 0) yield;
+      const x = p % W, y = (p / W) | 0;
+      if ((!x || coreAt(p - 1)) && (x + 1 === W || coreAt(p + 1)) &&
+          (!y || coreAt(p - W)) && (y + 1 === H || coreAt(p + W))) continue;
+      const a = rgb(p);
+      for (const [dx, dy] of dirs) {
+        const first = at(x + dx, y + dy), inner = at(x - dx, y - dy);
+        if (mayMix(first) && !coreAt(first) && inner >= 0 && coreAt(inner))
+          recoverMixedRay(p, x, y, dx, dy, a);
       }
     }
     return { weights: patches || weights, added: added, edgeSamples: edgeSamples };
@@ -3899,6 +3984,7 @@
             if (opts.edgeExpand > 0 || autoEdgeBand) {
               const recovered = yield* recoverEdges(src, W, H, scopeMask, Object.assign({}, opts, {
                 target: ref, boundary: evidence && evidence.boundary, allowRepair: scopeAllowed,
+                allowMixedRepair: p => repairAllowed(p, scopeMask),
                 edgeDepth: opts.edgeExpand > 0 ? opts.edgeExpand : autoEdgeDepth,
                 adaptiveEdgeBand: autoEdgeBand
               }), frontier.first(written), storage, true);
