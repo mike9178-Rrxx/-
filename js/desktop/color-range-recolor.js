@@ -8023,6 +8023,55 @@
     );
   }
 
+  // Filter recolor is independent of the paint and relative hue modes.
+  // Build the swatch H/S trajectory once; only its lightness changes.
+  const filterToneSteps = 512;
+  let filterSwatchCache;
+  function filterSwatchTones(swatch, hsl) {
+    if (filterSwatchCache?.swatch === swatch) return filterSwatchCache;
+    const stride = 4, tones = new Float64Array((filterToneSteps + 1) * stride);
+    for (let i = 0; i <= filterToneSteps; i++) {
+      const l = i / filterToneSteps, q = l < .5 ? l*(1+hsl.s) : l+hsl.s-l*hsl.s, p = 2*l-q;
+      const k = i * stride;
+      const r = decodeSrgb(255*hueChannel(p,q,hsl.h+1/3));
+      const g = decodeSrgb(255*hueChannel(p,q,hsl.h));
+      const b = decodeSrgb(255*hueChannel(p,q,hsl.h-1/3));
+      tones[k] = .2126*r + .7152*g + .0722*b;
+      tones[k+1] = r; tones[k+2] = g; tones[k+3] = b;
+    }
+    // A luminance index locates the start without a per-pixel binary search.
+    const bins = new Uint16Array(filterToneSteps);
+    for (let i = 0, k = 0; i < filterToneSteps; i++) {
+      while (tones[k+stride] < i/filterToneSteps) k += stride;
+      bins[i] = k;
+    }
+    return filterSwatchCache = { swatch, tones, bins };
+  }
+
+  // Stage 2: solve for the swatch color on the original linear-light plane.
+  // Interpolation in linear RGB keeps Rec.709 Y exactly, including at shadows,
+  // high exposure and fully saturated swatches. At Y=0 or 1 only black/white fit.
+  function filterToneBracket(y, tones, bins) {
+    let k = bins[Math.min(filterToneSteps-1, Math.floor(y*filterToneSteps))];
+    while (tones[k+4] < y && k < (filterToneSteps-1)*4) k += 4;
+    return k;
+  }
+
+  // Stage 3 (optional): mix selection/detail coverage in linear light, not
+  // display RGB. Both endpoints are on the same original luminance plane.
+  // Stage 1 (the selection) lives in the normal transfer loop above this call.
+  function filterComposite(src, k, { tones, bins }, weight) {
+    const r = linearSrgb[src[k]], g = linearSrgb[src[k+1]], b = linearSrgb[src[k+2]];
+    const y = .2126*r + .7152*g + .0722*b;
+    const i = filterToneBracket(y,tones,bins);
+    const t = Math.max(0, Math.min(1,(y-tones[i])/(tones[i+4]-tones[i])));
+    return packRGB(
+      Math.round(encodeSrgb(r+weight*(tones[i+1]+t*(tones[i+5]-tones[i+1])-r))),
+      Math.round(encodeSrgb(g+weight*(tones[i+2]+t*(tones[i+6]-tones[i+2])-g))),
+      Math.round(encodeSrgb(b+weight*(tones[i+3]+t*(tones[i+7]-tones[i+3])-b)))
+    );
+  }
+
   function brushOverPaint(photo, formal, k, full, weight, priorSameWeight) {
     if (priorSameWeight >= weight) return packRGB(formal[k], formal[k+1], formal[k+2]);
     const fr = full >>> 16, fg = (full >>> 8) & 255, fb = full & 255;
@@ -8087,6 +8136,7 @@
     const targetRgb = toRgb(target);
     const replaceRgb = toRgb(replacement);
     const paint = opts.mode === 'paint';
+    const filter = opts.mode === 'color-filter';
     const photo = paint && opts.referenceSpace === 'photo';
     const finish = photo && opts.paintFinish === true;
     const shape = finish && opts.paintShape === true;
@@ -8106,7 +8156,7 @@
     const sampleY = paint && Number.isFinite(opts.paintReferenceY) ?
       decodeSrgb(clamp(opts.paintReferenceY, 0, 255)) : paintLuminance(targetRgb.r, targetRgb.g, targetRgb.b);
     const anchorTone = shape ? encodeSrgb(sampleY) : 0;
-    const basis = paint && opts.originalData && opts.originalData.length === src.length ? opts.originalData : src;
+    const basis = (paint || filter) && opts.originalData && opts.originalData.length === src.length ? opts.originalData : src;
     // Photo edges read neighbouring pixels. Direct in-place callers may use
     // the destination itself as the original image.
     const aliasesOutput = basis === dest || basis.buffer && basis.buffer === dest.buffer;
@@ -8117,7 +8167,7 @@
     const underlay = replacePart ? original : src;
     const probe = shape && !opts.rendered && probePaintSurface(original, W, H, paintSurface, opts.regionMask, flatShade != null);
     const shapeSupport = shape && (p => !opts.regionMask || opts.regionMask[p] ? paintSurface(p) : 0);
-    const tintBase = !paint && opts.tintBase, captureTint = !paint && opts.captureTint;
+    const tintBase = !paint && !filter && opts.tintBase, captureTint = !paint && !filter && opts.captureTint;
     let tintIndex = 0;
     const paintY = paintLuminance(replaceRgb.r, replaceRgb.g, replaceRgb.b);
     const sourcePeak = Math.max(targetRgb.r, targetRgb.g, targetRgb.b);
@@ -8131,6 +8181,9 @@
     const chromaRoom = Math.max(paintR, paintG, paintB) - paintY;
     const targetHsl = rgbToHsl(targetRgb.r, targetRgb.g, targetRgb.b, { h: 0, s: 0, l: 0 });
     const replaceHsl = rgbToHsl(replaceRgb.r, replaceRgb.g, replaceRgb.b, { h: 0, s: 0, l: 0 });
+
+    const filterTones = filter && !opts.rendered && filterSwatchTones(packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),replaceHsl);
+    const filterDetail = filter && (Number.isFinite(opts.filterDetailWeight) ? clamp(opts.filterDetailWeight,0,1) : 1);
 
     let hueDelta = replaceHsl.h - targetHsl.h;
     if (hueDelta > 0.5) hueDelta -= 1;
@@ -8177,7 +8230,7 @@
       if (patch) dest.set(src.subarray(start * 4, end * 4), start * 4 + outputOffset);
       for (let p = start, k = start * 4; p < end; p++, k += 4) {
         const wi = readWeight(p);
-        if (!wi) continue;
+        if (!wi || (filter && (original[k+3] < 8 || opts.regionMask && !opts.regionMask[p] || (!opts.rendered && filterDetail === 0)))) continue;
         if (captureTint) {
           const i = captureTint.count++ * 2;
           captureTint.pairs[i] = p;
@@ -8188,7 +8241,7 @@
         // Coverage affects saturation, never introduces a discontinuity at zero weight.
         const transferW = w;
         const a = src[k + 3];
-        if (a < 8) continue;
+        if (!filter && a < 8) continue;
         if (groups && faces) {
           const face = faces.get ? faces.get(p) : faces[p];
           if (face !== lastFace) { groups.add(face); lastFace = face; }
@@ -8198,6 +8251,9 @@
         let nr, ng, nb;
         if (opts.rendered) {
           nr = opts.rendered[k]; ng = opts.rendered[k + 1]; nb = opts.rendered[k + 2];
+        } else if (filter) {
+          const pixel = filterComposite(original,k,filterTones,transferW*filterDetail);
+          nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
         } else {
           const r = tintBase ? (priorTint >>> 16) & 255 : original[k];
           const g = tintBase ? (priorTint >>> 8) & 255 : original[k + 1];

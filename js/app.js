@@ -1254,7 +1254,7 @@
       S.recolor.includeBackground = settings.recolor.includeBackground !== false;
       S.recolor.backgroundEdits = (settings.recolor.backgroundEdits || []).map(edit => ({ ...edit }));
       S.recolor.scope = normalizeRecolorScope(settings.recolor.scope);
-      S.recolor.transferMode = settings.recolor.transferMode === 'luminance' ? 'luminance' : 'paint';
+      S.recolor.transferMode = photoTransferMode(settings.recolor.transferMode);
       S.recolor.tintGroup = Number.isSafeInteger(settings.recolor.tintGroup) ? settings.recolor.tintGroup : 0;
       S.recolor.edgeExpand = clamp(Math.round(+settings.recolor.edgeExpand || 0), 0, 5);
       S.recolor.materialReferenceY = Number.isFinite(settings.recolor.materialReferenceY) ? settings.recolor.materialReferenceY : null;
@@ -3939,6 +3939,7 @@
     el.transparentBtn.classList.remove('active');
     updateColorSwatch();
     markActiveSwatches();
+    updateFilterPaintHint();
     if (S.recolor.previewOn && recolorWeightKey()) scheduleRecolorPreview(0);
     else updateRecolorUI();
     renderPaintLibraryTarget();
@@ -4811,6 +4812,7 @@
 
     const flat = activeFlatShade();
     $('#recolorTransferMode').value = flat == null ? S.recolor.transferMode : 'flat-paint';
+    updateFilterPaintHint();
     $('#recolorFlatField').hidden = flat == null;
     const flatInput = $('#recolorFlatShade');
     flatInput.value = S.recolor.flatShade;
@@ -5084,7 +5086,18 @@
     updateAdditionControls();
     el.subtractConfirm.hidden = !removalProposal;
 
-    el.recolorModePick.classList.toggle('active', mode === 'pick' && !frozen && !appliedRepairMode && !S.recolor.backgroundMode && !correctionIntent);
+    const directBrush = repairing && directSelectionTool === 'brush';
+    const directPick = frozen && !repairing && directSelectionTool === 'pick';
+    for (const [id, erase] of [['recolorSelectBrush', false], ['recolorSelectEraser', true]]) {
+      const button = $('#' + id);
+      const active = directBrush && S.recolor.repairErase === erase;
+      button.disabled = !recolorWeightKey() || brushing || S.processing || S.recolor.maskPending || appliedRepairMode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    el.recolorBar.classList.toggle('direct-selection-tool', directBrush);
+    $('#recolorLegacyRepairTools').hidden = directBrush;
+    el.recolorModePick.classList.toggle('active', mode === 'pick' && (!frozen || directPick) && !appliedRepairMode && !S.recolor.backgroundMode && !correctionIntent);
     el.recolorModePick.disabled = brushing;
     el.recolorModeRect.classList.toggle('active', mode === 'rect');
     el.recolorModeLasso.classList.toggle('active', mode === 'lasso');
@@ -5119,7 +5132,10 @@
     el.recolorRepairErase.setAttribute('aria-pressed', String(S.recolor.repairErase));
     el.recolorRepairAdd.disabled = brushing;
     el.recolorRepairErase.disabled = brushing;
-    if (el.recolorRepairDone) el.recolorRepairDone.disabled = brushing;
+    if (el.recolorRepairDone) {
+      el.recolorRepairDone.hidden = directBrush;
+      el.recolorRepairDone.disabled = brushing;
+    }
     el.recolorRepairDiameter.disabled = brushing;
     syncDiameter(el.recolorRepairDiameter, el.recolorRepairDiameterVal, S.recolor.repairDiameter);
     el.recolorPreviewBtnBar.disabled = !canUse || !!lightAnchorPickWeights;
@@ -5138,6 +5154,8 @@
       info = $('#backgroundHint').textContent;
     } else if (frozen && S.recolor.maskPending) {
       info = '正在补选点击的漆面…';
+    } else if (directPick) {
+      info = '点击重新取色，或继续使用当前选区';
     } else if (repairing) {
       info = '已选 ' + S.recolor.count.toLocaleString() + ' px';
     } else if (frozen) {
@@ -5195,6 +5213,7 @@
     closeAppliedRepair();
     clearRecolorCorrection();
     cancelBackgroundMode();
+    if (mode === 'pick' && returnToDirectSelectionPicker()) return;
     if (S.recolor.frozen) {
       if (mode !== 'pick' || S.drag) return;
       cancelRecolorPending(true);
@@ -6373,6 +6392,28 @@
     vctx.restore();
   }
 
+  let directSelectionTool = null;
+
+  function useDirectSelectionTool(erase) {
+    const r = S.recolor;
+    if (!S.img || !recolorWeightKey() || S.processing || r.maskPending || S.drag) return;
+    closeAppliedRepair();
+    clearRecolorCorrection();
+    if (!r.repairing) beginRecolorRepair();
+    if (!r.repairing) return;
+    directSelectionTool = 'brush';
+    setRecolorRepairErase(erase);
+  }
+
+  function returnToDirectSelectionPicker() {
+    if (directSelectionTool !== 'brush' || !S.recolor.repairing) return false;
+    if (S.drag?.type === 'recolorRepair') endRecolorRepairStroke(null, true);
+    if (S.drag) return false;
+    directSelectionTool = 'pick';
+    completeRecolorRepair();
+    return true;
+  }
+
   function beginRecolorRepair() {
     lightAnchorPickWeights = null;
     const r = S.recolor;
@@ -6393,6 +6434,7 @@
   }
 
   function finishRecolorRepair() {
+    directSelectionTool = null;
     paintLightAnchor = null;
     if (!appliedRepairMode) resetStraightRepair();
     if (S.drag && S.drag.type === 'recolorRepair') endRecolorRepairStroke(null, true);
@@ -7481,6 +7523,16 @@
   // Keep the original sampling boundary for a photo edge and the original
   // source swatch for hue adjustments when replaying different saved parts.
   function transferPhotoRange(source, W, H, selection, target, replacement, options) {
+    if (options.mode === 'color-filter') {
+      // Resolve permission as selection coverage before the linear-light
+      // filter. Mixing RGB afterward would no longer conserve luminance.
+      if (photoProtectionBounds) {
+        const weights = selection.weights;
+        const read = weights.get ? p => weights.get(p) : p => weights[p];
+        selection = { ...selection, weights: { length: weights.length, get: p => protectedWeight(p, read(p)) } };
+      }
+      return transferPartRange(source, W, H, selection, target, replacement, options);
+    }
     const result = transferPartRange(source, W, H, selection, target, replacement, options);
     if (!photoProtectionBounds || options.rendered || !result.bounds) return result;
     // The photo kernel has already resolved foreground/background mixing. Apply the
@@ -7525,11 +7577,11 @@
   function transferPartRange(source, W, H, selection, target, replacement, options) {
     const group = photoPartDraft?.group;
     const transfer = opts => ColorRangeRecolor.selectiveColorTransfer(source, W, H, selection, target, replacement, opts);
-    if (!group || !group.scoped && options.mode === 'paint' || options.rendered) return transfer(options);
+    if (!group || !group.scoped && options.mode !== 'luminance' || options.rendered) return transfer(options);
     const patch = options.patchBounds, box = patch || options.bounds;
     const sources = [target, ...group.members.map(member => member.part.target)];
     const regions = [null, ...group.members.map(member => member.region)];
-    const keys = options.mode === 'paint' ? regions : sources;
+    const keys = options.mode === 'luminance' ? sources : regions;
     let count = 0, bounds = null;
     for (let y = box.y0; y <= box.y1; y++) {
       for (let x = box.x0; x <= box.x1;) {
@@ -7573,7 +7625,7 @@
       surfaceWeights: weights, edgeSamples, automaticWeights };
     const options = { coverage: S.recolor.coverage, mode, paintFinish: true, paintShape: true,
       flatShade: activeFlatShade(), fixedPaintLight: !!currentPaintLightAnchor(), preserveLinearY: mode === 'luminance',
-      originalData: mode === 'paint' ? S.srcData.data : null, tintBase, paintReferenceY: S.recolor.paintReferenceY,
+      originalData: mode !== 'luminance' ? S.srcData.data : null, tintBase, paintReferenceY: S.recolor.paintReferenceY,
       paintReferences: references, referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null,
       replacePhotoPaint: !!photoPartDraft?.restored, paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
     return output => transferPhotoRange(S.recolorImage.data, S.W, S.H, selection, S.recolor.target, replacement, { ...options, ...output });
@@ -7583,12 +7635,23 @@
     return S.recolor.transferMode === 'paint' && S.recolor.flatPaint ? S.recolor.flatShade : null;
   }
 
+  function photoTransferMode(style) {
+    return style === 'luminance' || style === 'color-filter' ? style : 'paint';
+  }
+
   function setPhotoTransferStyle(style) {
-    S.recolor.transferMode = style === 'luminance' ? 'luminance' : 'paint';
+    S.recolor.transferMode = photoTransferMode(style);
     S.recolor.flatPaint = style === 'flat-paint';
   }
 
   function currentPaintColor() { return paintComparison?.selected || S.color; }
+
+  function updateFilterPaintHint() {
+    const hint = $('#recolorFilterHint');
+    if (S.recolor.transferMode !== 'color-filter' || S.transparent) { hint.hidden = true; return; }
+    const { r, g, b } = ColorRangeRecolor.toRgb(currentPaintColor());
+    hint.hidden = .2126*r + .7152*g + .0722*b >= 115;
+  }
 
   async function renderRecolorPreview() {
     if (!S.img || !S.recolorImage || !recolorWeightKey() || S.recolor.maskPending) return;
@@ -7834,11 +7897,11 @@
     const automaticWeights = paintMode && S.recolor.editedMask ? peekRecolorField(automatic, 'weights') : undefined;
     const settings = [S.recolor.target, color, S.recolor.transferMode, S.recolor.coverage, S.recolor.paintReferenceY];
     const source = S.recolorImage.data, selection = { weights, surfaceWeights: weights, count: S.recolor.count, edgeSamples, automaticWeights };
-    const tintKey = paintMode ? null : currentTintKey();
+    const tintKey = settings[2] === 'luminance' ? currentTintKey() : null;
     const requestId = recolorRequest, imageVersion = recolorImageVersion;
     const cancelled = () => applyId !== applySequence || requestId !== recolorRequest || imageVersion !== recolorImageVersion ||
       weights !== recolorWeightKey() || color !== currentPaintColor() || protection !== photoProtectionRevision || settings[2] !== S.recolor.transferMode || activeFlatShade() !== flatShade || S.transparent || S.processing;
-    const tintBase = paintMode ? null : await matchingTintBase(weights, tintKey, cancelled);
+    const tintBase = tintKey ? await matchingTintBase(weights, tintKey, cancelled) : null;
     if (cancelled()) return;
     settings.push(recolorArrayId(tintBase), protection, anchor?.encoded, flatShade);
     const confirmedPreview = !!writePreview && frame === previewFrame && frame?.request === recolorPreviewRequest &&
@@ -7854,7 +7917,7 @@
       settings.every((value, i) => value === previewFrame.settings[i]));
     // Repeated tints share the live basis, but each saved undo entry includes it.
     const trackCoats = paintMode || !!S.recolor.paintCoats;
-    S.recolor.timings.historyReservationBytes = selection.count * ((paintMode ? 12 : 20) + (trackCoats ? 12 : 0)) +
+    S.recolor.timings.historyReservationBytes = selection.count * ((tintKey ? 20 : 12) + (trackCoats ? 12 : 0)) +
       (paintMode && !S.recolor.paintCoats ? weights.length * 4 : 0);
     if (!canAllocateProjectBytes(S.recolor.timings.historyReservationBytes)) {
       setRecolorStatus('本次改色需要的撤销记录超过当前内存预算', 'warn');
@@ -7890,7 +7953,7 @@
     const captureTint = tintKey && !tintBase ? { count: 0, pairs: new Uint32Array(selection.count * 2) } : null;
     const options = { collect: true, bounds: rect, rendered: usePreview ? S.recolorPreviewImage.data : null,
       coverage: S.recolor.coverage, mode: S.recolor.transferMode, paintFinish: true, paintShape: true,
-      flatShade, fixedPaintLight: !!anchor, preserveLinearY: !paintMode, originalData: paintMode ? S.srcData.data : null, tintBase, captureTint,
+      flatShade, fixedPaintLight: !!anchor, preserveLinearY: settings[2] === 'luminance', originalData: settings[2] !== 'luminance' ? S.srcData.data : null, tintBase, captureTint,
       paintReferenceY: S.recolor.paintReferenceY, paintReferences: references,
       referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null, replacePhotoPaint: !!photoPartDraft?.restored,
       paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
@@ -9222,7 +9285,7 @@
     else if (!S.drag && S.tool === 'recolor' && correctionIntent) view.style.cursor = 'crosshair';
     else if (!S.drag && S.tool === 'recolor' && S.recolor.picking) view.style.cursor = 'copy';
     else if (!S.drag && S.tool === 'recolor') {
-      view.style.cursor = S.recolor.repairing || appliedRepairMode ? 'none' : S.recolor.frozen ? 'default' :
+      view.style.cursor = S.recolor.repairing || appliedRepairMode ? 'none' : S.recolor.frozen && directSelectionTool !== 'pick' ? 'default' :
         (S.recolor.mode === 'pick' ? 'copy' : 'crosshair');
     }
     else if (!S.drag && S.tool === 'pan') view.style.cursor = 'grab';
@@ -9334,6 +9397,12 @@
       return;
     }
     if (S.tool === 'recolor' && S.recolor.frozen) {
+      if (directSelectionTool === 'pick' && e.button === 0 && !e.shiftKey && !S.recolor.maskPending) {
+        e.preventDefault();
+        cancelRecolorPending(true);
+        sampleRecolorAt(pt.x, pt.y, false, e);
+        return;
+      }
       if (e.button === 0 && e.shiftKey && S.recolor.scope === 'local') {
         e.preventDefault();
         cancelStraightRepairAnchor();
@@ -12131,7 +12200,10 @@
     el.subtractConfirm.addEventListener('click', confirmRecolorRemoval);
     $('#recolorCorrectionCancel').addEventListener('click', cancelRecolorCorrection);
     $('#discardRecoveredTrial').addEventListener('click', () => { if (!S.drag) cancelRecolorPending(false); });
+    $('#recolorSelectBrush').addEventListener('click', () => useDirectSelectionTool(false));
+    $('#recolorSelectEraser').addEventListener('click', () => useDirectSelectionTool(true));
     el.recolorRepairBtnBar.addEventListener('click', function () {
+      directSelectionTool = null;
       closeAppliedRepair();
       if (correctionIntent === 'subtract' || correctionIntent === 'exclude') S.recolor.repairErase = true;
       clearRecolorCorrection();
@@ -12501,6 +12573,9 @@
           e.preventDefault();
           cancelBackgroundMode(); updateRecolorUI(); applyCursor(); requestRender();
           return;
+        }
+        if (S.tool === 'recolor' && returnToDirectSelectionPicker()) {
+          e.preventDefault(); return;
         }
         if (S.tool === 'recolor' && S.recolor.frozen) {
           e.preventDefault();

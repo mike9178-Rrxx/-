@@ -211,6 +211,8 @@
           </label>
           <div class="pick-controls">
             <button type="button" id="recolorModePick" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5 5 5 M15 4l2-2 5 5-2 2 M14 6 4 16l-1 5 5-1L18 10"/></svg><span>取色</span></button>
+            <button type="button" id="recolorSelectBrush" aria-pressed="false" title="拖动补选像素" disabled>选取笔</button>
+            <button type="button" id="recolorSelectEraser" aria-pressed="false" title="拖动擦除选区" disabled>选取擦</button>
             <button type="button" id="recolorAppendBtn" aria-pressed="false" title="点击漏选的漆面，也可按住 Shift 点击" hidden>＋ 加到选区</button>
             <button type="button" id="recolorClearPoints" title="只保留最初的取色点，不影响已应用的漆色" hidden>清除追加点</button>
             <button type="button" id="recolorShowMask" aria-pressed="true" title="在原图上显示蓝色选区，不应用漆色" hidden>选区高亮</button>
@@ -226,7 +228,7 @@
             <button class="pen-act" type="button" id="useArmorRange" title="将当前或刚应用的装甲范围交给喷笔" disabled>用此选区涂装</button>
           </div>
           <div class="recolor-brush-controls" id="recolorRepairControls" hidden>
-            <div class="pen-seg" role="group" aria-label="修正方式" title="按 E 切换补选与擦除；按 [ 或 ] 调整笔径">
+            <div class="pen-seg" id="recolorLegacyRepairTools" role="group" aria-label="修正方式" title="按 E 切换补选与擦除；按 [ 或 ] 调整笔径">
               <button type="button" id="recolorRepairAdd" aria-pressed="true">画笔补选</button>
               <button type="button" id="recolorRepairErase" aria-pressed="false">从选区擦除</button>
             </div>
@@ -590,7 +592,8 @@
             <p class="hint recolor-target-hint" id="recolorTargetHint">点击画面上的装甲取色。</p>
             <label class="check" title="沿零件边界选漆面，保留连续阴影；关闭可对照旧版"><input type="checkbox" id="recolorPreciseSelection" checked><span class="box"></span>精准点选</label>
             <label for="recolorTransferMode">改色方式</label>
-            <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="flat-paint">换漆 · 平涂</option><option value="luminance">色相微调 · 保持亮度</option></select>
+            <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="flat-paint">换漆 · 平涂</option><option value="luminance">色相微调 · 保持亮度</option><option value="color-filter">滤镜改色</option></select>
+            <p class="hint" id="recolorFilterHint" hidden>深色漆在滤镜模式下会比实物显得亮，因为明暗用的是原照片。</p>
             <div class="field" id="recolorFlatField" hidden>
               <div class="field-top"><label for="recolorFlatShade" title="调节装甲大面的明暗，细刻线单独保留；0% 为纯色">平涂保留明暗</label><output id="recolorFlatShadeValue" for="recolorFlatShade">50%</output></div>
               <input type="range" id="recolorFlatShade" min="0" max="100" step="1" value="50">
