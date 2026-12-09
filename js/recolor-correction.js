@@ -124,6 +124,22 @@
     return votes >= 2 ? chosen : 0;
   }
 
+  function unchangedCoatHighlight(session, p) {
+    const { original, applied, entry, before, replacement } = session;
+    if (applied) return ColorRangeRecolor.unpaintedPhotoHighlight(original, applied, p * 4, replacement);
+    const ids = entry?.idx;
+    if (!ids || !ColorRangeRecolor.unpaintedPhotoHighlight(original, before, p * 4, replacement)) return false;
+    // The original commit stores only changed pixels, in scanline order.
+    // Its absence is stable evidence across the live brush preview and commit.
+    let low = 0, high = ids.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (ids[mid] < p) low = mid + 1;
+      else high = mid;
+    }
+    return ids[low] !== p;
+  }
+
   function renderPatch(session, bounds, weightAt, strengthAt, options = {}) {
     const { W, H, before, original, applied, current = applied, appliedWeights, paintReferences, paintReferenceY, target, replacement,
       coverage, mode = 'paint', automaticWeights, edgeSamples, regionMask, correctedReferences, coatsBefore,
@@ -167,7 +183,12 @@
       }
       references[i] = corrected;
       renderReferences[i] = corrected ? corrected - 1 : previousReference;
-      if (!weight || (!corrected && weight <= initialWeight)) continue;
+      // A deliberate solid brush may repair an old coat that kept the
+      // original near-white pixel despite already claiming full coverage.
+      const refreshHighlight = photo && session.paintFinish && !options.erase && strength === 255 &&
+        weight === 255 && initialWeight === 255 &&
+        unchangedCoatHighlight(session, p);
+      if (!weight || (!corrected && weight <= initialWeight && !refreshHighlight)) continue;
       renderWeights[i] = Math.max(weight, initialWeight);
       hasRenderWeights = true;
       if (baseTint) {
@@ -180,8 +201,8 @@
     if (hasRenderWeights) {
       const map = array => ({ length: W * H, get: p => array[index(p)] });
       ColorRangeRecolor.selectiveColorTransfer(before, W, H,
-        { weights: map(renderWeights), automaticWeights: automaticWeights || appliedWeights, edgeSamples },
-        target, replacement, { out: pixels, patchBounds: bounds, coverage, mode, originalData: original,
+        { weights: map(renderWeights), surfaceWeights: appliedWeights, automaticWeights: automaticWeights || appliedWeights, edgeSamples },
+        target, replacement, { out: pixels, patchBounds: bounds, coverage, mode, paintFinish: session.paintFinish, originalData: original,
           paintReferenceY, paintReferences: map(renderReferences), referenceSpace: 'photo', regionMask, replacePhotoPaint,
           preserveLinearY: !photo, tintBase: baseTint, paintCoats: coatsBefore, materialWeights: materialBefore });
     }

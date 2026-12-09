@@ -1724,8 +1724,8 @@
       return;
     }
     const p = y * S.W + x, k = p * 4, rgb = S.srcData.data;
-    let weight, protection;
-    if (S.tool === 'recolor' && (S.recolor.repairing || appliedRepairMode)) {
+    let weight, rawWeight, protection;
+    if (S.tool === 'recolor') {
       if (appliedRepairMode) {
         weight = appliedRepairSession.weights[p];
         const drag = S.drag;
@@ -1736,7 +1736,10 @@
         }
       } else {
         const weights = recolorWeightKey();
-        weight = protectedWeight(p, (weights?.get ? weights.get(p) : weights?.[p]) || 0);
+        if (weights) {
+          rawWeight = (weights.get ? weights.get(p) : weights[p]) || 0;
+          weight = protectedWeight(p, rawWeight);
+        }
       }
       protection = photoProtectionMask?.[p] || 0;
     }
@@ -1746,18 +1749,21 @@
     const scaled = !!hdOriginal || S.W !== S.origW || S.H !== S.origH;
     if (pixelCellReading?.x === x && pixelCellReading.y === y && pixelCellReading.rgba === rgba &&
         pixelCellReading.scaled === scaled && pixelCellReading.weight === weight &&
-        pixelCellReading.protection === protection && pixelCellReading.applied === appliedRepairMode) return;
-    pixelCellReading = {x, y, rgba, scaled, weight, protection, applied:appliedRepairMode};
+        pixelCellReading.rawWeight === rawWeight && pixelCellReading.protection === protection &&
+        pixelCellReading.applied === appliedRepairMode) return;
+    pixelCellReading = {x, y, rgba, scaled, weight, rawWeight, protection, applied:appliedRepairMode};
     pixelInfo.dataset.rgb = [r, g, b].join(',');
     const color = alpha ? rgbToHex(packed).toUpperCase() : '透明';
     let text = (scaled ? '工作图 ' : '') + '(' + x + ', ' + y + ') · 原图 ' + color;
     if (alpha && alpha < 255) text += ' · 不透明度 ' + coveragePercent(alpha);
     if (weight !== undefined) {
-      text += (appliedRepairMode ? ' · 本次漆覆盖 ' : ' · 选区覆盖 ') + coveragePercent(weight);
-      if (protection === 255) text += ' · 受保护';
-      else if (protection) text += ' · 部分保护 ' + coveragePercent(protection);
+      text += (appliedRepairMode ? ' · 本次漆覆盖 ' : ' · 选区覆盖 ') + coveragePercent(rawWeight ?? weight);
+      if (rawWeight !== undefined && weight !== rawWeight) text += ' · 可上色 ' + coveragePercent(weight);
     }
+    if (protection === 255) text += ' · 受保护（可在换漆保护部位关闭）';
+    else if (protection) text += ' · 部分保护 ' + coveragePercent(protection);
     const coverageData = String(weight ?? ''), protectData = String(protection ?? '');
+    pixelInfo.dataset.rawCoverage = String(rawWeight ?? '');
     if (pixelInfo.dataset.coverage !== coverageData) pixelInfo.dataset.coverage = coverageData;
     if (pixelInfo.dataset.protection !== protectData) pixelInfo.dataset.protection = protectData;
     if (pixelInfo.textContent !== text) pixelInfo.textContent = text;
@@ -7326,7 +7332,9 @@
       // Only the active material can retain coverage. Starting a new material,
       // tinting the pixel or using a different swatch permits a fresh application.
       if (!calibrated && !photoPartDraft?.restored && materialWeights?.[p] && (old & 0xffffff) === swatch &&
-          (old >>> 24) >= weight && !(weight === 255 && recoat.has(p))) return 0;
+          (old >>> 24) >= weight &&
+          !(weight === 255 && (recoat.has(p) ||
+            ColorRangeRecolor.unpaintedPhotoHighlight(source, S.recolorImage.data, p * 4, swatch)))) return 0;
       if (changes && source[p * 4 + 3] >= 8 && old !== (weight * 0x1000000 + swatch))
         changes.add(p, weight, old);
       if (previous && previous[p * 4 + 3] >= 8) appliedWeights[p] = weight;
@@ -7436,11 +7444,18 @@
       x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
   }
 
-  function sameTileInputs(bounds, current, prior) {
+  function sameTileInputs(bounds, current, prior, paint) {
     if (!prior.weights || !!prior.references !== !!current.references || !!prior.edges !== !!current.edges ||
         prior.automaticWeights !== current.automaticWeights) return false;
     if (prior.weights === current.weights && prior.references === current.references && prior.edges === current.edges) return true;
     const read = (map, p) => map?.get ? map.get(p) : map?.[p];
+    if (paint && prior.weights !== current.weights) {
+      // The finish filter reads one pixel beyond the tile's output rectangle.
+      const left = Math.max(0, bounds.x0 - 1), right = Math.min(S.W - 1, bounds.x1 + 1);
+      const top = Math.max(0, bounds.y0 - 1), bottom = Math.min(S.H - 1, bounds.y1 + 1);
+      for (let y = top; y <= bottom; y++) for (let p = y * S.W + left, end = y * S.W + right; p <= end; p++)
+        if (read(prior.weights, p) !== read(current.weights, p)) return false;
+    }
     for (let y = bounds.y0; y <= bounds.y1; y++) {
       for (let p = y * S.W + bounds.x0, end = y * S.W + bounds.x1; p <= end; p++) {
         const weight = read(current.weights, p);
@@ -7543,8 +7558,9 @@
   function previewTransfer(inputs, color) {
     const { weights, references, tintBase, edgeSamples, automaticWeights } = inputs;
     const mode = S.recolor.transferMode, replacement = hexToRgb(color);
-    const selection = { weights: mode === 'paint' ? paintWriteWeights(weights, replacement) : weights, edgeSamples, automaticWeights };
-    const options = { coverage: S.recolor.coverage, mode, preserveLinearY: mode === 'luminance',
+    const selection = { weights: mode === 'paint' ? paintWriteWeights(weights, replacement) : weights,
+      surfaceWeights: weights, edgeSamples, automaticWeights };
+    const options = { coverage: S.recolor.coverage, mode, paintFinish: true, preserveLinearY: mode === 'luminance',
       originalData: mode === 'paint' ? S.srcData.data : null, tintBase, paintReferenceY: S.recolor.paintReferenceY,
       paintReferences: references, referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null,
       replacePhotoPaint: !!photoPartDraft?.restored, paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
@@ -7598,7 +7614,7 @@
     for (const id of dirty) {
       const last = prior?.tiles.get(id), next = tiles.get(id);
       const rect = unionBounds(last?.bounds, next?.bounds);
-      if (next && last && sameSettings && prior.hasEdges === !!edgeSamples && sameTileInputs(rect, current, oldInputs)) {
+      if (next && last && sameSettings && prior.hasEdges === !!edgeSamples && sameTileInputs(rect, current, oldInputs, mode === 'paint')) {
         next.count = last.count;
         next.faces = last.faces;
       } else {
@@ -7796,7 +7812,7 @@
     const edgeSamples = peekRecolorField(automatic, 'edgeSamples');
     const automaticWeights = paintMode && S.recolor.editedMask ? peekRecolorField(automatic, 'weights') : undefined;
     const settings = [S.recolor.target, color, S.recolor.transferMode, S.recolor.coverage, S.recolor.paintReferenceY];
-    const source = S.recolorImage.data, selection = { weights, count: S.recolor.count, edgeSamples, automaticWeights };
+    const source = S.recolorImage.data, selection = { weights, surfaceWeights: weights, count: S.recolor.count, edgeSamples, automaticWeights };
     const tintKey = paintMode ? null : currentTintKey();
     const requestId = recolorRequest, imageVersion = recolorImageVersion;
     const cancelled = () => applyId !== applySequence || requestId !== recolorRequest || imageVersion !== recolorImageVersion ||
@@ -7835,7 +7851,7 @@
       const initial = new Uint8Array(S.W * S.H);
       correction = { id: applyId, W: S.W, H: S.H, original: S.srcData.data, before: source.slice(),
         appliedWeights: initial, correctedReferences: new Uint16Array(initial.length),
-        mode: settings[2], target: settings[0], replacement, coverage: settings[3], paintReferenceY: settings[4],
+        mode: settings[2], paintFinish: true, target: settings[0], replacement, coverage: settings[3], paintReferenceY: settings[4],
         paintReferences: references, fixedLightReference: !!anchor, edgeSamples, automaticWeights, tintBase, materialBefore,
         coatsBefore: priorCoats?.slice(), regionMask: recolorRestricted() ? recolorSearchRegion() : null,
         replacePhotoPaint: !!photoPartDraft?.restored, material: nextMaterial, active: true };
@@ -7852,7 +7868,7 @@
     }
     const captureTint = tintKey && !tintBase ? { count: 0, pairs: new Uint32Array(selection.count * 2) } : null;
     const options = { collect: true, bounds: rect, rendered: usePreview ? S.recolorPreviewImage.data : null,
-      coverage: S.recolor.coverage, mode: S.recolor.transferMode, preserveLinearY: !paintMode, originalData: paintMode ? S.srcData.data : null, tintBase, captureTint,
+      coverage: S.recolor.coverage, mode: S.recolor.transferMode, paintFinish: true, preserveLinearY: !paintMode, originalData: paintMode ? S.srcData.data : null, tintBase, captureTint,
       paintReferenceY: S.recolor.paintReferenceY, paintReferences: references,
       referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null, replacePhotoPaint: !!photoPartDraft?.restored,
       paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };

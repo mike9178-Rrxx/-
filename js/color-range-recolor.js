@@ -7149,6 +7149,41 @@
     return above <= 0 ? swatchY + reflected : knee + room * above / (room + above);
   }
 
+  // Keep the diffuse swatch anchored and retain contrast at both ends.
+  // This curve is only used by the editor’s opt-in photo paint finish.
+  function finishPaintTone(sourceY, referenceY, swatchY, photo) {
+    const mapped = paintLinearTone(sourceY, referenceY, swatchY, photo);
+    if (sourceY >= referenceY) return swatchY + (mapped - swatchY) * .82;
+    const shade = 1 - sourceY / referenceY;
+    return Math.max(swatchY * .28, mapped + swatchY * .28 * shade * shade);
+  }
+
+  function smoothPaintLuminance(src, W, H, p, k, measured, readSurface, steps, region) {
+    const x = p % W, y = p / W | 0;
+    if (!x || x === W - 1 || !y || y === H - 1 || readSurface(p) !== 255) return measured;
+    const r = src[k], g = src[k+1], b = src[k+2];
+    let sum = measured * 2;
+    // A flat four-neighbor footprint suppresses texture without borrowing
+    // light from a contour, engraved line, different pigment, or brush edge.
+    for (const step of steps) {
+      const q = p + step, j = 4 * q;
+      if (src[j+3] < 8 || readSurface(q) !== 255 || (region && !region[q])) return measured;
+      const dr = src[j] - r, dg = src[j+1] - g, db = src[j+2] - b;
+      if (Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db)) > 18 ||
+          Math.max(Math.abs(dr - dg), Math.abs(db - dg)) > 8) return measured;
+      sum += paintLuminance(src[j], src[j+1], src[j+2]);
+    }
+    return sum / 6;
+  }
+
+  function unpaintedPhotoHighlight(original, current, k, swatch) {
+    const r = original[k], g = original[k+1], b = original[k+2];
+    const low = Math.min(r,g,b), high = Math.max(r,g,b);
+    if (original[k+3] < 8 || low < 220 || high - low > 18 ||
+        Math.max(Math.abs(current[k]-r), Math.abs(current[k+1]-g), Math.abs(current[k+2]-b)) > 2) return false;
+    return Math.max(Math.abs((swatch >>> 16) - r), Math.abs((swatch >>> 8 & 255) - g), Math.abs((swatch & 255) - b)) >= 42;
+  }
+
   function lumaMatchedHue(h, s, sourceY) {
     const mid = hslToRgb(h, s, 0.5);
     const midY = luminance((mid >>> 16) & 255, (mid >>> 8) & 255, mid & 255);
@@ -7221,6 +7256,7 @@
    * opts.paintReferenceY : 全范围受光基准的 sRGB 灰码（0–255）
    * opts.originalData    : 喷漆模式的原始 RGBA 数据，用于计算亮度、识别照片轮廓
    * opts.referenceSpace  : 'photo' 按原图两侧的前景和背景解释部分覆盖，与照片受光基准配套
+   * opts.paintFinish     : 照片换漆使用暗部托底与轻度亮度降噪；读取无副作用的 surfaceWeights
    * opts.tintBase        : 同一色相微调范围首次应用前的像素，按索引、权重和 RGB 成对存储
    */
   function selectiveColorTransfer(imageData, W, H, selection, target, replacement, opts) {
@@ -7237,6 +7273,9 @@
     const replaceRgb = toRgb(replacement);
     const paint = opts.mode === 'paint';
     const photo = paint && opts.referenceSpace === 'photo';
+    const finish = photo && opts.paintFinish === true;
+    const paintSurface = finish && pixelReader(selection.surfaceWeights || weights);
+    const lightSteps = finish && [-1, 1, -W, W];
     const sceneTint = !paint && opts.preserveLinearY;
     const edgeSamples = paint && selection.edgeSamples;
     const faceReferences = paint && opts.paintReferences && opts.paintReferences.length === weights.length
@@ -7359,11 +7398,14 @@
           const pb = mixed ? edge & 255 : photo ? original[front+2] : b;
           let full;
           if (paint) {
-            const referenceY = readReference ? decodeSrgb(readReference(p) / 256) : sampleY;
+            const storedReference = readReference && readReference(p);
+            const referenceY = readReference && (storedReference || !finish) ? decodeSrgb(storedReference / 256) : sampleY;
             const observedY = paintLuminance(pr, pg, pb);
             const rimY = photo && readReference && front === k && wi === 255
               ? shadowRimReference(original, W, H, p, readWeight, readReference, referenceY, observedY) : referenceY;
-            const mappedY = paintLinearTone(observedY, rimY, paintY, photo);
+            const quietY = finish && wi === 255 && front === k && rimY === referenceY
+              ? smoothPaintLuminance(original, W, H, p, k, observedY, paintSurface, lightSteps, opts.regionMask) : observedY;
+            const mappedY = finish ? finishPaintTone(quietY, rimY, paintY, photo) : paintLinearTone(observedY, rimY, paintY, photo);
             const paintedY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
             // Keep the swatch tint until a channel runs out of headroom, then
             // move towards neutral at the same luminance rather than clip channels.
@@ -7483,7 +7525,7 @@
     measureSelectionAsync: measureSelectionAsync,
     excludeComponent: excludeComponent,
     selectiveColorTransfer: selectiveColorTransfer,
-    matchesOpaquePaint,
+    matchesOpaquePaint, unpaintedPhotoHighlight,
     rgbToHsl: rgbToHsl,
     hslToRgb: hslToRgb,
     toRgb: toRgb,
