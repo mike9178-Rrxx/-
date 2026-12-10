@@ -100,18 +100,13 @@ function verify(file) {
     }
   }
   const swatch = 0x7a443c;
-  const defaults = [run(swatch).out, run(swatch, { mode: "luminance", preserveLinearY: true }).out,
-    run(swatch, { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true }).out,
-    run(swatch, { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true, flatShade: 50 }).out];
-  const checksum = createHash("sha256"); for (const frame of defaults) checksum.update(frame);
-  const hash = checksum.digest("hex");
-  assert.equal(hash, '049ea7477ae8c7641ec41c2178357a24f74418bf39db878ab53ea0c8e1821138', 'four default renders match the recorded 6e285ba fixture');
-  for (const [i,opts] of [{},{mode:"luminance",preserveLinearY:true},
-    {mode:"paint",referenceSpace:"photo",paintShape:true,paintFinish:true},
-    {mode:"paint",referenceSpace:"photo",paintShape:true,paintFinish:true,flatShade:50}].entries()) {
-    assert.deepEqual(run(swatch, {...opts,filterExposure: i===0?0:-40}).out,defaults[i],
-      "zero is byte-exact; the other three modes ignore the filter setting");
-  }
+  const paint = { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true };
+  const defaults = [run(swatch).out, run(swatch, paint).out];
+  const hash = frame => createHash("sha256").update(frame).digest("hex");
+  assert.deepEqual(defaults.map(hash), ["15df2a0c813133df058898d69730977f493406c7568ddd4bc2b17048f26f8d9b","2ca860e311057fc2f8e932f54a11c41af249495a2c880b28289f6989ccbfe7ab"],
+    "both supported modes match the pre-removal (fe1217a) pixels");
+  assert.deepEqual(run(swatch, { filterExposure: 0 }).out, defaults[0], "zero is byte-exact");
+  assert.deepEqual(run(swatch, {...paint, filterExposure: -40}).out, defaults[1], "paint ignores the filter setting");
   const L = (d,p) => asLab(pixel(d,p))[0];
   const lumaDiff = d => L(d,142)-L(d,110);
   const output = [];

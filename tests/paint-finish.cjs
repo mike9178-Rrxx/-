@@ -44,7 +44,6 @@ function render(kernel, scene, extra={}, output) {
 function verify(kernel,label) {
   const input=scene(), maskBefore=input.mask.slice();
   const old=render(kernel,input), finish=render(kernel,input,{paintShape:true});
-  const flat=render(kernel,input,{paintShape:true,flatShade:32});
   function patchSpread(out) {
     const residual=[];
     for(let x=24;x<56;x++) {
@@ -55,7 +54,7 @@ function verify(kernel,label) {
     }
     return sigma(residual);
   }
-  const levels=[old,finish,flat].map(out=>({
+  const levels=[old,finish].map(out=>({
     mottling:patchSpread(out),
     point:luma(out,24,30), mid:median([luma(out,21,30),luma(out,26,30),luma(out,24,27),luma(out,24,33)]),
     low:mean(Array.from({length:13},(_,i)=>luma(out,22,i+13))),
@@ -64,30 +63,24 @@ function verify(kernel,label) {
     edge:luma(out,11,34), edgeMid:median([31,32,33,35,36,37].map(y=>luma(out,11,y))),
   }));
   console.log(label,JSON.stringify(levels.map(o=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,+v.toFixed(2)])))));
-  const [base,next,weak]=levels;
+  const [base,next]=levels;
   assert.ok(next.mottling<base.mottling*.6,'medium-scale mottling is reduced, not only one-pixel noise');
   assert.ok(base.point-next.point>=50&&Math.abs(next.point-next.mid)<=12,'isolated white highlight is pulled back to nearby paint');
   assert.ok(next.high-next.low>=30,'large tonal ramp keeps its direction and at least 30 code values');
   assert.ok(next.high-next.recess>=40,'deep groove is not lifted into the face');
   assert.ok(Math.abs(next.edge-next.edgeMid)<=15,'edge highlight is removed without turning into a dark notch');
   assert.ok(next.brightFace>next.high+6,'retain a coherent broad specular face');
-  assert.ok(weak.mottling<=next.mottling&&weak.high-weak.low>=7&&weak.high-weak.low<next.high-next.low,
-    'flat paint retains a weaker nonzero structural gradient');
-  const flatZero=render(kernel,input,{paintShape:true,flatShade:0});
-  for(const [x,y] of [[57,25],[71,46]]) assert.deepEqual(pixel(flatZero,x,y),[35,74,156,255],'0% gives the exact swatch');
   assert.deepEqual(input.mask,maskBefore,'finish must not mutate selection');
   for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(!input.mask[at(x,y)])
-    for(const out of [finish,flat]) assert.deepEqual(pixel(out,x,y),pixel(input.data,x,y),'never write outside selection');
-  for(const flatShade of [null,32]) {
-    const box={x0:10,x1:49,y0:27,y1:35}, stride=box.x1-box.x0+1;
-    const tile=new Uint8ClampedArray(stride*(box.y1-box.y0+1)*4);
-    render(kernel,input,{paintShape:true,flatShade,patchBounds:box},tile);
-    for(let y=box.y0;y<=box.y1;y++)for(let x=box.x0;x<=box.x1;x++) {
-      const j=4*((y-box.y0)*stride+x-box.x0);
-      assert.deepEqual(pixel(flatShade==null?finish:flat,x,y),Array.from(tile.slice(j,j+4)),'tiles use the same original neighborhood');
-    }
+    assert.deepEqual(pixel(finish,x,y),pixel(input.data,x,y),'never write outside selection');
+  const box={x0:10,x1:49,y0:27,y1:35}, stride=box.x1-box.x0+1;
+  const tile=new Uint8ClampedArray(stride*(box.y1-box.y0+1)*4);
+  render(kernel,input,{paintShape:true,patchBounds:box},tile);
+  for(let y=box.y0;y<=box.y1;y++)for(let x=box.x0;x<=box.x1;x++) {
+    const j=4*((y-box.y0)*stride+x-box.x0);
+    assert.deepEqual(pixel(finish,x,y),Array.from(tile.slice(j,j+4)),'tiles use the same original neighborhood');
   }
-  return [finish,flat];
+  return finish;
 }
 assert.deepEqual(...['../js/color-range-recolor.js','../js/desktop/color-range-recolor.js'].map(file=>{
   require(resolve(__dirname,file)); return verify(globalThis.ColorRangeRecolor,file);

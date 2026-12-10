@@ -60,7 +60,6 @@ function check(kernel, label) {
   assert.ok(corrected.every(y => Math.abs(y - target) <= 17), 'each band remains close to the paint-card light level');
   for (let v=0; v<H; v++) for (let x=0; x<W; x++) if(!weights[pt(x,v)])
     assert.deepEqual(sample(rendered,x,v), sample(data,x,v), 'deliberate misses and unselected surfaces never change');
-  assert.deepEqual(render(kernel,true,to,from,'luminance'), render(kernel,false,to,from,'luminance'), 'hue-only path unchanged');
   return { rendered, levels: corrected };
 }
 const files = ['js/color-range-recolor.js','js/desktop/color-range-recolor.js'];

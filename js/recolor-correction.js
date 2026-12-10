@@ -143,20 +143,19 @@
   function renderPatch(session, bounds, weightAt, strengthAt, options = {}) {
     const { W, H, before, original, applied, current = applied, appliedWeights, paintReferences, paintReferenceY, target, replacement,
       coverage, mode = 'paint', automaticWeights, edgeSamples, regionMask, correctedReferences, coatsBefore,
-      materialBefore, tintBase, replacePhotoPaint } = session;
+      materialBefore, replacePhotoPaint } = session;
     const { x0, y0, x1, y1 } = bounds;
     const width = x1 - x0 + 1, size = width * (y1 - y0 + 1);
     const pixels = new Uint8ClampedArray(size * 4), references = new Uint16Array(size);
     const renderWeights = new Uint8Array(size), renderReferences = new Uint16Array(size);
     const intended = new Int16Array(size);
     intended.fill(-1);
-    const baseTint = tintBase ? [] : null;
     const photo = mode === 'paint';
     const targetRGB = ColorRangeRecolor.toRgb(target);
     const fallback = Math.round((Number.isFinite(paintReferenceY) ? Math.max(0, Math.min(255, paintReferenceY)) :
       grayAt([targetRGB.r, targetRGB.g, targetRGB.b], 0)) * 256);
     const index = p => ((p / W | 0) - y0) * width + p % W - x0;
-    let tintIndex = 0, hasRenderWeights = false;
+    let hasRenderWeights = false;
     let tile = null, lastX = -1, lastY = -1;
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const p = y * W + x, i = (y - y0) * width + x - x0;
@@ -191,21 +190,15 @@
       if (!weight || (!corrected && weight <= initialWeight && !refreshHighlight)) continue;
       renderWeights[i] = Math.max(weight, initialWeight);
       hasRenderWeights = true;
-      if (baseTint) {
-        while (tintIndex < tintBase.length && tintBase[tintIndex] < p) tintIndex += 2;
-        const k = p * 4;
-        baseTint.push(p, tintBase[tintIndex] === p ? tintBase[tintIndex + 1] :
-          ColorRangeRecolor.packRGB(before[k], before[k + 1], before[k + 2]));
-      }
     }
     if (hasRenderWeights) {
       const map = array => ({ length: W * H, get: p => array[index(p)] });
       ColorRangeRecolor.selectiveColorTransfer(before, W, H,
         { weights: map(renderWeights), surfaceWeights: appliedWeights, automaticWeights: automaticWeights || appliedWeights, edgeSamples },
         target, replacement, { out: pixels, patchBounds: bounds, coverage, mode, paintFinish: session.paintFinish, paintShape: session.paintShape,
-          flatShade: session.flatShade, filterExposure: session.filterExposure, fixedPaintLight: session.fixedLightReference, originalData: original,
+          filterExposure: session.filterExposure, fixedPaintLight: session.fixedLightReference, originalData: original,
           paintReferenceY, paintReferences: map(renderReferences), referenceSpace: 'photo', regionMask, replacePhotoPaint,
-          preserveLinearY: !photo, tintBase: baseTint, paintCoats: coatsBefore, materialWeights: materialBefore });
+          paintCoats: coatsBefore, materialWeights: materialBefore });
     }
     // The immutable history stores only changed RGB, in absolute scanline order.
     // Seek once per brush row and read unchanged pixels from the undercoat.

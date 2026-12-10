@@ -17,7 +17,7 @@ for (const [pigment,swatch] of [[[240,36,61],'#2988CE'],[[24,45,110],'#BDC8CA'],
   for (const weight of [0,28,128,217,255]) {
     const output=source.slice();
     selectiveColorTransfer(output,256,1,new Uint8Array(256).fill(weight),target,swatch,
-      {mode:'luminance',preserveLinearY:true});
+      {mode:'color-filter'});
     if (!weight) assert.deepEqual(output,source);
     for (let p=0;p<256;p++) {
       const error=Math.abs(light(output,p)-light(source,p));
@@ -28,4 +28,4 @@ for (const [pigment,swatch] of [[[240,36,61],'#2988CE'],[[24,45,110],'#BDC8CA'],
     if(weight===255) assert.notDeepEqual(output,source);
   }
 }
-console.log('Linear tint shade, highlight, full and soft weights PASS; worst L* error',worst.toFixed(3));
+console.log('Filter shade, highlight, full and soft weights PASS; worst L* error',worst.toFixed(3));

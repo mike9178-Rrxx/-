@@ -93,14 +93,14 @@ async function main() {
     ', differing weights=' + maskDiff.differing + ', maxDiff=' + maskDiff.maxDiff);
   if (webMask.count !== desktopMask.count || maskDiff.differing) failures.push('buildColorRangeMask');
 
-  // 2. Default (non-paint) selective color transfer using that mask.
+  // 2. Filter transfer using the same selected pixels on each kernel.
   const webOut = src.slice();
   const desktopOut = src.slice();
-  const webResult = web.selectiveColorTransfer(webOut, W, H, webMask.weights, target, replacement, { collect: true });
-  const desktopResult = desktop.selectiveColorTransfer(desktopOut, W, H, desktopMask.weights, target, replacement, { collect: true });
+  const webResult = web.selectiveColorTransfer(webOut, W, H, webMask.weights, target, replacement, { mode: 'color-filter', collect: true });
+  const desktopResult = desktop.selectiveColorTransfer(desktopOut, W, H, desktopMask.weights, target, replacement, { mode: 'color-filter', collect: true });
   const outDiff = diffStats(webOut, desktopOut);
   const idxDiff = webResult.idx && desktopResult.idx ? diffStats(webResult.idx, desktopResult.idx) : { differing: -1 };
-  console.log('2. selectiveColorTransfer (default mode): web count=' + webResult.count + ', desktop count=' + desktopResult.count +
+  console.log('2. selectiveColorTransfer (color-filter): web count=' + webResult.count + ', desktop count=' + desktopResult.count +
     ', differing output bytes=' + outDiff.differing + ', maxDiff=' + outDiff.maxDiff +
     ', differing idx entries=' + idxDiff.differing);
   if (webResult.count !== desktopResult.count || outDiff.differing || idxDiff.differing) failures.push('selectiveColorTransfer');

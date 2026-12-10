@@ -7791,7 +7791,7 @@
     return sum / 6;
   }
 
-  // Include the edge foreground, the smoothing ray and its groove trace.
+  // Include the edge foreground and the smoothing ray.
   const paintToneHalo = 24;
   const paintProbeRays = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[1,-1],[-1,1]];
   function paintCode(src, k) {
@@ -7800,62 +7800,10 @@
 
   // All reads are from the original photo and the unmodified surface mask.
   // A finite footprint makes tiles, comparison crops and commit strips agree.
-  function probePaintSurface(src, W, H, readSurface, region, flat) {
+  function probePaintSurface(src, W, H, readSurface, region) {
     const supported = (q, min) => readSurface(q) >= min && src[4*q+3] >= 8 && (!region || region[q]);
     const inside = (x,y) => x >= 0 && x < W && y >= 0 && y < H;
     const lowSamples = [];
-    // Same evidence as selection's groove tracing: a shallow-width trough
-    // with paint on both flanks, continuing along its tangent. This probe is
-    // read-only and does not let the selection grow into any missing pixel.
-    function grooveBanks(x, y, dx, dy, floor, measuredBank = false) {
-      let bank = 255, width = -1;
-      for (let sign = -1; sign <= 1; sign += 2) {
-        let found = 0;
-        for (let d = 1; d <= 3; d++) {
-          const a = x + sign*d*dx, b = y + sign*d*dy;
-          if (!inside(a,b) || !supported(b*W+a,224)) break;
-          const v = paintCode(src,4*(b*W+a));
-          if (v - floor >= 29) {
-            const k = 4*(b*W+a);
-            found = measuredBank ? encodeSrgb(paintLuminance(src[k],src[k+1],src[k+2])) : v;
-            width += d; break;
-          }
-          if (v < floor-12) break;
-        }
-        if (!found) return 0;
-        bank = Math.min(bank,found);
-      }
-      return width <= 3 ? bank : 0;
-    }
-    function groove(x,y,floor) {
-      for (let i = 0; i < paintProbeRays.length; i += 2) {
-        const [dx,dy] = paintProbeRays[i];
-        const bank = grooveBanks(x,y,dx,dy,floor);
-        if (!bank) continue;
-        let length = 0;
-        for (let sign = -1; sign <= 1; sign += 2) {
-          let shift = 0;
-          for (let n=1; n<=5; n++) {
-            // Require a continuous short trace, not a dark JPEG block or
-            // a dot which happens to have two brighter pixels beside it.
-            const a=x-n*sign*dy, b=y+n*sign*dx;
-            let next=null, best=Infinity;
-            for (let offset=shift-1; offset<=shift+1; offset++) {
-              if (Math.abs(offset)>Math.ceil(n/2)) continue;
-              const u=a+offset*dx, v=b+offset*dy, q=v*W+u;
-              if (!inside(u,v) || !supported(q,224)) continue;
-              const trace=paintCode(src,4*q), distance=Math.abs(trace-floor)+Math.abs(offset-shift);
-              if (distance>11 || distance>=best || !grooveBanks(u,v,dx,dy,trace)) continue;
-              best=distance; next=offset;
-            }
-            if (next==null) break;
-            shift=next; length++;
-          }
-        }
-        if (length>=6) return grooveBanks(x,y,dx,dy,floor,true);
-      }
-      return 0;
-    }
     return function (p, measured) {
       const x = p % W, y = p / W | 0, k = 4*p, center = paintCode(src,k);
       const core = readSurface(p) >= 224;
@@ -7881,8 +7829,6 @@
       if (spot) lowSamples.sort((a,b)=>a-b);
       const mid = lowSamples.length >> 1;
       const base = spot ? (lowSamples[mid]+lowSamples[(lowSamples.length-1)>>1])*.5 : center;
-      const bank = flat && core && !spot ? groove(x,y,center) : 0;
-      if (bank) return { y:measured, spot:0, crease:bank-center, bank };
       let crease = 0;
       if (core && !spot && center < 135) {
         for (let i = 0; i < paintProbeRays.length; i += 2) {
@@ -7926,11 +7872,7 @@
           const v=paintCode(src,j);
           if (Math.abs(v-last)>43 || Math.abs(v-base)>55 ||
               Math.abs(src[j]-src[j+1]-rr)>15 || Math.abs(src[j+2]-src[j+1]-bb)>15) break;
-          if (flat && (last-v > 12 || base-v > 18) && groove(x+d*dx,y+d*dy,v)) break;
-          // Limit more distant influence near a demanding lighting step;
-          // the full short footprint is used on surfaces with small noise.
-          const influence = flat && d > 4 ? clamp((55-Math.abs(v-base))/21,0,1) : 1;
-          sum += v*influence; total += influence;
+          sum += v; total++;
           last = v;
         }
       }
@@ -7972,25 +7914,6 @@
   }
 
 
-  function flatPaintTone(surface, reference, swatch, paintY, amount) {
-    if (amount === 0) return paintY;
-    // Transfer original lighting differences in perceptual tone codes. The
-    // physical swatch curve already attenuates those differences for dark
-    // paints; interpolating its output only makes the relief weaker again.
-    const observed = encodeSrgb(surface.y);
-    const plane = surface.bank || observed;
-    const depth = plane - observed;
-    const delta = (plane-reference)*amount - depth*Math.min(1,amount/.28);
-    // Keep the swatch at the reference and preserve the tone slope until
-    // close to a gamut limit. A soft toe/shoulder keeps detail out of clips.
-    const room = delta < 0 ? swatch : 255-swatch;
-    if (room <= 0) return paintY;
-    const knee = room*.82, remaining = room-knee;
-    const excess = Math.max(0,Math.abs(delta)-knee);
-    const shift = Math.min(knee,Math.abs(delta)) + remaining*excess/(remaining+excess);
-    return decodeSrgb(swatch+Math.sign(delta)*shift);
-  }
-
   function unpaintedPhotoHighlight(original, current, k, swatch) {
     const r = original[k], g = original[k+1], b = original[k+2];
     const low = Math.min(r,g,b), high = Math.max(r,g,b);
@@ -7999,13 +7922,6 @@
     return Math.max(Math.abs((swatch >>> 16) - r), Math.abs((swatch >>> 8 & 255) - g), Math.abs((swatch & 255) - b)) >= 42;
   }
 
-  function lumaMatchedHue(h, s, sourceY) {
-    const mid = hslToRgb(h, s, 0.5);
-    const midY = luminance((mid >>> 16) & 255, (mid >>> 8) & 255, mid & 255);
-    const l = sourceY <= midY ? (midY > 0.0001 ? 0.5 * sourceY / midY : 0) :
-      0.5 + 0.5 * (sourceY - midY) / Math.max(255 - midY, 0.0001);
-    return hslToRgb(h, s, l);
-  }
   // Project the requested tint onto the source's linear-sRGB luminance plane.
   // At the gamut boundary move toward neutral. Blending two colours on that
   // same plane also preserves luminance at intermediate mask weights.
@@ -8023,7 +7939,7 @@
     );
   }
 
-  // Filter recolor is independent of the paint and relative hue modes.
+  // Filter recolor is independent of photo paint.
   // Build the swatch H/S trajectory once; only its lightness changes.
   const filterToneSteps = 512;
   let filterSwatchCache;
@@ -8161,28 +8077,17 @@
 
   /* ---------------- Selective Color Transfer ----------------
    * 对蒙版内像素做选择性颜色迁移：
-   *   H' = H + ΔH（完整迁移端点）
-   *   S' = f(S, S_target, S_replace)（保留相对饱和度差异）
-   *   最后按 weight 在原 RGB 与等亮度迁移端点之间混合，避免中间色相彩边。
-   *   亮度锁定：在固定 H'/S' 下求 L'，使输出相对亮度 Y 等于原图 Y。
-   *
-   * HSL 的 L 并不等于人眼亮度，直接保留 L 在蓝→红这类换色时会明显变亮/变暗。
-   * 这里利用“固定 H/S 时 RGB 与 L 分段线性”的性质，用 L=0.5 处的亮度直接解出 L'，
-   * 既保住原图明暗梯度、高光与阴影，又不需要迭代。
-   *
-   * 饱和目标色使用比例映射，低饱和目标色（白/灰/黑）使用增量补色，
-   * 这样白色装甲会被染成目标色，但高光仍然亮、阴影仍然暗。
+   * 换漆按照片光影重建目标漆的色调；滤镜把色卡色相和饱和度映射到原图亮度。
+   * 滤镜可通过 filterExposure 调整感知明度。
    *
    * opts.out      : 可选输出 buffer（预览用，不修改原图）
    * opts.collect  : true 时收集 idx / old / new，供历史记录使用
-   * opts.mode     : 'paint' 把每片漆面的中间调映射到色卡，默认保留亮度
-   * opts.preserveLinearY : 色相微调用线性 sRGB 相对亮度，未指定时沿用旧接口的加权码值
+   * opts.mode     : 'paint' 按色卡明暗，'color-filter'（低层接口默认）按原图亮度着色
    * opts.paintReferences : 各像素原图受光基准（线性亮度以 sRGB 中性灰码存储）
    * opts.paintReferenceY : 全范围受光基准的 sRGB 灰码（0–255）
    * opts.originalData    : 喷漆模式的原始 RGBA 数据，用于计算亮度、识别照片轮廓
    * opts.referenceSpace  : 'photo' 按原图两侧的前景和背景解释部分覆盖，与照片受光基准配套
    * opts.paintFinish     : 照片换漆使用暗部托底与轻度亮度降噪；读取无副作用的 surfaceWeights
-   * opts.tintBase        : 同一色相微调范围首次应用前的像素，按索引、权重和 RGB 成对存储
    */
   function selectiveColorTransfer(imageData, W, H, selection, target, replacement, opts) {
     opts = opts || {};
@@ -8197,14 +8102,12 @@
     const targetRgb = toRgb(target);
     const replaceRgb = toRgb(replacement);
     const paint = opts.mode === 'paint';
-    const filter = opts.mode === 'color-filter';
+    const filter = !paint;
     const photo = paint && opts.referenceSpace === 'photo';
     const finish = photo && opts.paintFinish === true;
     const shape = finish && opts.paintShape === true;
-    const flatShade = shape && Number.isFinite(opts.flatShade) ? clamp(opts.flatShade,0,100)/100 : null;
     const paintSurface = finish && pixelReader(selection.surfaceWeights || weights);
     const lightSteps = finish && !shape && [-1, 1, -W, W];
-    const sceneTint = !paint && opts.preserveLinearY;
     const edgeSamples = paint && selection.edgeSamples;
     const faceReferences = paint && opts.paintReferences && opts.paintReferences.length === weights.length
       ? opts.paintReferences : null;
@@ -8217,7 +8120,7 @@
     const sampleY = paint && Number.isFinite(opts.paintReferenceY) ?
       decodeSrgb(clamp(opts.paintReferenceY, 0, 255)) : paintLuminance(targetRgb.r, targetRgb.g, targetRgb.b);
     const anchorTone = shape ? encodeSrgb(sampleY) : 0;
-    const basis = (paint || filter) && opts.originalData && opts.originalData.length === src.length ? opts.originalData : src;
+    const basis = opts.originalData && opts.originalData.length === src.length ? opts.originalData : src;
     // Photo edges read neighbouring pixels. Direct in-place callers may use
     // the destination itself as the original image.
     const aliasesOutput = basis === dest || basis.buffer && basis.buffer === dest.buffer;
@@ -8226,10 +8129,8 @@
     // supplies unchanged pixels and the exact undo colours, including other parts.
     const replacePart = photo && opts.replacePhotoPaint;
     const underlay = replacePart ? original : src;
-    const probe = shape && !opts.rendered && probePaintSurface(original, W, H, paintSurface, opts.regionMask, flatShade != null);
+    const probe = shape && !opts.rendered && probePaintSurface(original, W, H, paintSurface, opts.regionMask);
     const shapeSupport = shape && (p => !opts.regionMask || opts.regionMask[p] ? paintSurface(p) : 0);
-    const tintBase = !paint && !filter && opts.tintBase, captureTint = !paint && !filter && opts.captureTint;
-    let tintIndex = 0;
     const paintY = paintLuminance(replaceRgb.r, replaceRgb.g, replaceRgb.b);
     const sourcePeak = Math.max(targetRgb.r, targetRgb.g, targetRgb.b);
     const sourceChroma = sourcePeak - Math.min(targetRgb.r, targetRgb.g, targetRgb.b);
@@ -8237,26 +8138,15 @@
     const darkCoatStrength = finish && sourceChroma <= 24 && sourcePeak < 76
       ? clamp((76 - sourcePeak) / 24, 0, 1) *
         clamp((paintY / Math.max(sourceSwatchY, linearSrgb[16]) - 2.5) / 3.5, 0, 1) : 0;
-    const swatchTone = darkCoatStrength || flatShade != null ? encodeSrgb(paintY) : 0;
+    const swatchTone = darkCoatStrength ? encodeSrgb(paintY) : 0;
     const paintR = linearSrgb[replaceRgb.r], paintG = linearSrgb[replaceRgb.g], paintB = linearSrgb[replaceRgb.b];
     const chromaRoom = Math.max(paintR, paintG, paintB) - paintY;
-    const targetHsl = rgbToHsl(targetRgb.r, targetRgb.g, targetRgb.b, { h: 0, s: 0, l: 0 });
     const replaceHsl = rgbToHsl(replaceRgb.r, replaceRgb.g, replaceRgb.b, { h: 0, s: 0, l: 0 });
 
     const filterExposure = Number.isFinite(opts.filterExposure) ? clamp(opts.filterExposure,-60,60) : 0;
     const filterTones = filter && !opts.rendered && filterExposureTones(
       filterSwatchTones(packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),replaceHsl),filterExposure);
     const filterDetail = filter && (Number.isFinite(opts.filterDetailWeight) ? clamp(opts.filterDetailWeight,0,1) : 1);
-
-    let hueDelta = replaceHsl.h - targetHsl.h;
-    if (hueDelta > 0.5) hueDelta -= 1;
-    else if (hueDelta < -0.5) hueDelta += 1;
-
-    const ratioMode = targetHsl.s >= 0.12;
-    const hueThreshold = Math.max(0.12, targetHsl.s * 0.3);
-    const satRatio = ratioMode ? replaceHsl.s / Math.max(targetHsl.s, 0.001) : 0;
-    const replaceSat = replaceHsl.s;
-    const coverage = clamp(opts.coverage == null ? 0 : +opts.coverage, 0, 100) / 100;
 
     const collect = !!opts.collect;
     const groups = opts.affectedFaces, faces = opts.faceIds;
@@ -8267,7 +8157,6 @@
     let oldArr = record?.old || (collect ? new Uint32Array(cap) : null);
     let newArr = record?.new || (collect ? new Uint32Array(cap) : null);
 
-    const hsl = { h: 0, s: 0, l: 0 };
     let count = 0;
     let minX = W, minY = H, maxX = -1, maxY = -1;
 
@@ -8279,29 +8168,12 @@
     for (let row = firstRow; row <= lastRow; row++) {
       const start = area ? row * W + area.x0 : 0;
       const end = area ? row * W + area.x1 + 1 : weights.length;
-      // Packed pairs are ordered by absolute image index. A preview tile can
-      // skip most of a scanline, so seek to its span without unpacking a frame.
-      if (tintBase && tintBase[2 * tintIndex] < start) {
-        let hi = tintBase.length / 2;
-        while (tintIndex < hi) {
-          const mid = (tintIndex + hi) >>> 1;
-          if (tintBase[2 * mid] < start) tintIndex = mid + 1;
-          else hi = mid;
-        }
-      }
       const outputOffset = patch ? ((row - firstRow) * (end - start) - start) * 4 : 0;
       if (patch) dest.set(src.subarray(start * 4, end * 4), start * 4 + outputOffset);
       for (let p = start, k = start * 4; p < end; p++, k += 4) {
         const wi = readWeight(p);
         if (!wi || (filter && (original[k+3] < 8 || opts.regionMask && !opts.regionMask[p] || (!opts.rendered && filterDetail === 0)))) continue;
-        if (captureTint) {
-          const i = captureTint.count++ * 2;
-          captureTint.pairs[i] = p;
-          captureTint.pairs[i + 1] = (wi << 24) | packRGB(src[k], src[k + 1], src[k + 2]);
-        }
-        const priorTint = tintBase ? tintBase[2 * tintIndex++ + 1] : 0;
         const w = wi / 255;
-        // Coverage affects saturation, never introduces a discontinuity at zero weight.
         const transferW = w;
         const a = src[k + 3];
         if (!filter && a < 8) continue;
@@ -8318,9 +8190,7 @@
           const pixel = filterComposite(original,k,filterTones,transferW*filterDetail);
           nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
         } else {
-          const r = tintBase ? (priorTint >>> 16) & 255 : original[k];
-          const g = tintBase ? (priorTint >>> 8) & 255 : original[k + 1];
-          const b = tintBase ? priorTint & 255 : original[k + 2];
+          const r = original[k], g = original[k + 1], b = original[k + 2];
           const edge = !photo && readEdge && readEdge(p);
           const mixed = edge && edge >>> 24 === wi;
           const automatic = autoWeight ? autoWeight(p) : wi;
@@ -8343,81 +8213,45 @@
           const pr = mixed ? (edge >>> 16) & 255 : photo ? original[front] : r;
           const pg = mixed ? (edge >>> 8) & 255 : photo ? original[front+1] : g;
           const pb = mixed ? edge & 255 : photo ? original[front+2] : b;
-          let full, edgeGlint = 0, cleanEdge = null;
-          if (paint) {
-            const storedReference = readReference && readReference(p);
-            const referenceY = readReference && (storedReference || !finish) ? decodeSrgb(storedReference / 256) : sampleY;
-            const observedY = paintLuminance(pr, pg, pb);
-            const rimY = photo && !shape && readReference && front === k && wi === 255
-              ? shadowRimReference(original, W, H, p, readWeight, readReference, referenceY, observedY) : referenceY;
-            const quietY = finish && !shape && wi === 255 && front === k && rimY === referenceY
-              ? smoothPaintLuminance(original, W, H, p, k, observedY, paintSurface, lightSteps, opts.regionMask) : observedY;
-            let surface = probe && probe(front / 4, observedY);
-            if (probe && wi < 255 && readWeight(p) === paintSurface(p)) {
-              edgeGlint = front === k ? surface.spot : probe(p, paintLuminance(r,g,b)).spot;
-              if (edgeGlint && !repaired) {
-                cleanEdge = cleanPaintGlint(original,W,H,p,wi,shapeSupport,probe);
-                if (cleanEdge) surface = cleanEdge.surface;
-              }
-            }
-            // Do not borrow a local face reference through a recess. Bound
-            // automatic references around the selected diffuse swatch; an
-            // explicit reference is still honored by the editor.
-            const limitedReference = sampleY > 0 && !opts.fixedPaintLight ?
-              decodeSrgb(anchorTone + .25*clamp(encodeSrgb(referenceY)-anchorTone,-14,14)) : referenceY;
-            const shapeReference = Math.max(limitedReference,linearSrgb[1]);
-            const mappedY = flatShade != null ? paintY : surface ? shapePaintTone(surface,shapeReference,paintY) :
-              finish ? finishPaintTone(quietY, rimY, paintY, photo) : paintLinearTone(observedY, rimY, paintY, photo);
-            const basePaintY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
-            // A pale highlight or separately appended light panel should
-            // not inherit the leveling of the sampled black material.
-            const localBalance = darkCoatStrength && !surface?.crease && flatShade == null && darkCoatStrength *
-              clamp((linearSrgb[122] - observedY) / (linearSrgb[122] - linearSrgb[90]), 0, 1);
-            const paintedY = flatShade != null ?
-              flatPaintTone(surface,opts.fixedPaintLight ? encodeSrgb(referenceY) : anchorTone,swatchTone,paintY,flatShade) :
-              localBalance ? balanceDarkCoat(basePaintY, swatchTone, localBalance) : basePaintY;
-            // Keep the swatch tint until a channel runs out of headroom, then
-            // move towards neutral at the same luminance rather than clip channels.
-            const scale = paintY ? Math.min(paintedY / paintY, chromaRoom > 0 ? (1 - paintedY) / chromaRoom : Infinity) : 0;
-            full = packRGB(
-              Math.round(encodeSrgb(paintedY + (paintR - paintY) * scale)),
-              Math.round(encodeSrgb(paintedY + (paintG - paintY) * scale)),
-              Math.round(encodeSrgb(paintedY + (paintB - paintY) * scale))
-            );
-          } else {
-            const sourceY = luminance(r, g, b);
-            rgbToHsl(r, g, b, hsl);
-            let s = clamp(ratioMode ? hsl.s * satRatio : hsl.s + replaceSat * (1 - hsl.s), 0, 1);
-            // 覆盖力度把低饱和的反光向替换色饱和度抬升，保留最终亮度。
-            if (coverage > 0) {
-              const lift = (replaceSat - s) * coverage * 1.35;
-              if (lift > 0) s = clamp(s + lift, 0, 1);
-            }
-
-            if (hsl.s <= hueThreshold && (sceneTint || hsl.s < hueThreshold)) {
-              full = lumaMatchedHue(replaceHsl.h, s, sourceY);
-            } else {
-              full = lumaMatchedHue(hsl.h + hueDelta, s, sourceY);
-              if (sceneTint && hsl.s < hueThreshold + 0.12) {
-                // An unreliable photo hue must enter gradually. Mixing the
-                // RGB endpoints avoids choosing an arc across the hue seam;
-                // sceneLightTint then projects onto the original linear Y.
-                const t = (hsl.s - hueThreshold) / 0.12;
-                const blend = t * t * (3 - 2 * t);
-                const neutral = lumaMatchedHue(replaceHsl.h, s, sourceY);
-                const nr = neutral >>> 16, ng = neutral >>> 8 & 255, nb = neutral & 255;
-                full = packRGB(
-                  Math.round(nr + ((full >>> 16) - nr) * blend),
-                  Math.round(ng + ((full >>> 8 & 255) - ng) * blend),
-                  Math.round(nb + ((full & 255) - nb) * blend)
-                );
-              }
+          let edgeGlint = 0, cleanEdge = null;
+          const storedReference = readReference && readReference(p);
+          const referenceY = readReference && (storedReference || !finish) ? decodeSrgb(storedReference / 256) : sampleY;
+          const observedY = paintLuminance(pr, pg, pb);
+          const rimY = photo && !shape && readReference && front === k && wi === 255
+            ? shadowRimReference(original, W, H, p, readWeight, readReference, referenceY, observedY) : referenceY;
+          const quietY = finish && !shape && wi === 255 && front === k && rimY === referenceY
+            ? smoothPaintLuminance(original, W, H, p, k, observedY, paintSurface, lightSteps, opts.regionMask) : observedY;
+          let surface = probe && probe(front / 4, observedY);
+          if (probe && wi < 255 && readWeight(p) === paintSurface(p)) {
+            edgeGlint = front === k ? surface.spot : probe(p, paintLuminance(r,g,b)).spot;
+            if (edgeGlint && !repaired) {
+              cleanEdge = cleanPaintGlint(original,W,H,p,wi,shapeSupport,probe);
+              if (cleanEdge) surface = cleanEdge.surface;
             }
           }
-          if (sceneTint) {
-            const pixel = sceneLightTint(r, g, b, full, transferW);
-            nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
-          } else if (photo && wi < 255 &&
+          // Do not borrow a local face reference through a recess. Bound
+          // automatic references around the selected diffuse swatch; an
+          // explicit reference is still honored by the editor.
+          const limitedReference = sampleY > 0 && !opts.fixedPaintLight ?
+            decodeSrgb(anchorTone + .25*clamp(encodeSrgb(referenceY)-anchorTone,-14,14)) : referenceY;
+          const shapeReference = Math.max(limitedReference,linearSrgb[1]);
+          const mappedY = surface ? shapePaintTone(surface,shapeReference,paintY) :
+            finish ? finishPaintTone(quietY, rimY, paintY, photo) : paintLinearTone(observedY, rimY, paintY, photo);
+          const basePaintY = rimY > referenceY ? Math.min(mappedY, observedY) : mappedY;
+          // A pale highlight or separately appended light panel should
+          // not inherit the leveling of the sampled black material.
+          const localBalance = darkCoatStrength && !surface?.crease && darkCoatStrength *
+            clamp((linearSrgb[122] - observedY) / (linearSrgb[122] - linearSrgb[90]), 0, 1);
+          const paintedY = localBalance ? balanceDarkCoat(basePaintY, swatchTone, localBalance) : basePaintY;
+          // Keep the swatch tint until a channel runs out of headroom, then
+          // move towards neutral at the same luminance rather than clip channels.
+          const scale = paintY ? Math.min(paintedY / paintY, chromaRoom > 0 ? (1 - paintedY) / chromaRoom : Infinity) : 0;
+          const full = packRGB(
+            Math.round(encodeSrgb(paintedY + (paintR - paintY) * scale)),
+            Math.round(encodeSrgb(paintedY + (paintG - paintY) * scale)),
+            Math.round(encodeSrgb(paintedY + (paintB - paintY) * scale))
+          );
+          if (photo && wi < 255 &&
               (repaired || priorWeight > wi || (!coat && paintedUnderlay)) && (front === k || priorWeight === 255)) {
             // Brush opacity leaves the committed paint visible. The unedited
             // photo still supplies the material and light for the new endpoint.

@@ -77,7 +77,6 @@ function check(kernel, label) {
   assert.ok(applied[4*foil] - applied[4*foil+2] > 65, 'a selected near-white face receives H58');
   assert.ok(repainted[4*foil+2] - repainted[4*foil] > 45, 'a second coat updates the same white face');
 
-  assert.deepEqual(run(kernel, noisy, true, { mode: 'luminance' }), run(kernel, noisy, false, { mode: 'luminance' }));
   console.log(label + ' noise sRGB sigma:', oldSigma.toFixed(2), '→', newSigma.toFixed(2),
     '| white:', rgb(highlight.pixels, foil), '→', rgb(applied, foil), '→', rgb(repainted, foil));
   return [after, noiseNew, applied, repainted];

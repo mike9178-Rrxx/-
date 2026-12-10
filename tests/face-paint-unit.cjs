@@ -80,11 +80,11 @@ async function main() {
       { ...options, paintReferences: localRefs });
   }
   assert.deepEqual(separately, output, 'separate light-then-dark applications match a simultaneous repaint');
-  const luminanceBase = base.slice(), luminanceWithFaces = base.slice();
-  C.selectiveColorTransfer(luminanceBase, W, H, weights, '#B2B2B2', swatch, { mode: 'luminance' });
-  C.selectiveColorTransfer(luminanceWithFaces, W, H, weights, '#B2B2B2', swatch,
-    { mode: 'luminance', paintReferences: refs });
-  assert.deepEqual(luminanceWithFaces, luminanceBase, 'equal-luminance edits retain the existing mapping');
+  const filterBase = base.slice(), filterWithFaces = base.slice();
+  C.selectiveColorTransfer(filterBase, W, H, weights, '#B2B2B2', swatch, { mode: 'color-filter' });
+  C.selectiveColorTransfer(filterWithFaces, W, H, weights, '#B2B2B2', swatch,
+    { mode: 'color-filter', paintReferences: refs });
+  assert.deepEqual(filterWithFaces, filterBase, 'filter edits retain the existing mapping');
 
   const touching = Uint8ClampedArray.from({ length: 12 * 5 * 4 }, (_, i) =>
     i % 4 === 3 ? 255 : Math.floor(i / 4) % 12 < 6 ? 38 : 181);
