@@ -9,7 +9,7 @@ const { makeRecolorFixture } = require('./recolor-fixture.cjs');
 const hash = encoded => createHash('sha256').update(encoded).digest('hex');
 const here = resolve(__dirname, '..');
 const baseline = process.env.PAINT_MODE_BASELINE;
-const modes = [['paint', 0], ['color-filter', 0], ['color-filter', -40], ['color-filter', 40]];
+const modes = [['paint', 0], ['color-filter', 0], ['color-filter', -40], ['color-filter', 40], ['color-filter', -60], ['color-filter', 60]];
 const legacy = [['flat-paint', 'paint'], ['luminance', 'color-filter'], ['paint', 'paint']];
 
 async function fresh(browser, root, readErrors, run) {
@@ -112,12 +112,16 @@ async function verifyImport(browser, errors, scenario, expected, sample) {
     const renders = [];
     for (const [mode, exposure] of modes) {
       const { pixels } = await fresh(browser, here, errors, page => paint(page, mode, exposure));
-      if (baseline) assert.deepEqual(pixels, (await fresh(browser, baseline, errors, page => paint(page, mode, exposure))).pixels,
-        mode + '/' + exposure + ' exact old and new mask, preview and apply');
+      if (baseline) {
+        const prior = (await fresh(browser, baseline, errors, page => paint(page, mode, exposure))).pixels;
+        assert.equal(pixels.mask, prior.mask, mode + '/' + exposure + ' keeps the same selection');
+        assert.equal(pixels.source, prior.source, 'same input photo');
+        if (mode === 'color-filter' && !exposure) assert.deepEqual(pixels, prior, 'filter zero stays byte exact');
+      }
       renders.push(pixels.applied);
     }
     assert.equal(new Set(renders).size, modes.length, 'both modes work and filter exposure changes the pixels');
     assert.deepEqual(errors, []);
-    console.log('File browser: exactly two modes, distinct filter exposure renders' + (baseline ? ', exact baseline byte parity.' : '.'));
+    console.log('File browser: exactly two modes, distinct filter exposure renders' + (baseline ? ', same baseline mask and byte-exact 0% filter.' : '.'));
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

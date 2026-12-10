@@ -65,6 +65,7 @@ function verify(kernel,label) {
   console.log(label,JSON.stringify(levels.map(o=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,+v.toFixed(2)])))));
   const [base,next]=levels;
   assert.ok(next.mottling<base.mottling*.6,'medium-scale mottling is reduced, not only one-pixel noise');
+  assert.ok(next.mottling<=.74,'keep the pre-retune finish quality (0.72 sRGB sigma)');
   assert.ok(base.point-next.point>=50&&Math.abs(next.point-next.mid)<=12,'isolated white highlight is pulled back to nearby paint');
   assert.ok(next.high-next.low>=30,'large tonal ramp keeps its direction and at least 30 code values');
   assert.ok(next.high-next.recess>=40,'deep groove is not lifted into the face');

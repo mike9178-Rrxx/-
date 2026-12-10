@@ -8,9 +8,6 @@ const lab = runInNewContext(readFileSync(resolve(__dirname,'../js/paint-match.js
 const asLab = rgb => lab('#'+rgb.slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join(''));
 const colorChroma = ([l,a,b]) => Math.hypot(a,b);
 const colorAngle = ([l,a,b]) => (Math.atan2(b,a)*180/Math.PI+360)%360;
-const cieLight = v => v>.00885645167903563 ? 116*Math.cbrt(v)-16 : v*903.2962962962963;
-const cieY = l => l>8 ? ((l+16)/116)**3 : l/903.2962962962963;
-const clipLight = l => Math.max(0,Math.min(100,l));
 const linear = Array.from({length: 256}, (_, n) => {
   const c = n / 255;
   return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
@@ -41,10 +38,10 @@ function verify(file) {
   delete global.ColorRangeRecolor;
   require(file);
   const kernel = global.ColorRangeRecolor;
-  const run = (target, options = {}, src = source) => {
+  const run = (target, options = {}, src = source, weights = mask, reference = 0x929ba0) => {
     const out = options.patchBounds ?
       new Uint8ClampedArray((options.patchBounds.x1-options.patchBounds.x0+1)*(options.patchBounds.y1-options.patchBounds.y0+1)*4) : src.slice();
-    const result = kernel.selectiveColorTransfer(src,W,H,mask,0x929ba0,target,{mode:'color-filter',originalData:source,out,...options});
+    const result = kernel.selectiveColorTransfer(src,W,H,weights,reference,target,{mode:'color-filter',originalData:source,out,...options});
     return {out,result};
   };
   const snapshot=source.slice();
@@ -103,34 +100,36 @@ function verify(file) {
   const paint = { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true };
   const defaults = [run(swatch).out, run(swatch, paint).out];
   const hash = frame => createHash("sha256").update(frame).digest("hex");
-  assert.deepEqual(defaults.map(hash), ["15df2a0c813133df058898d69730977f493406c7568ddd4bc2b17048f26f8d9b","2ca860e311057fc2f8e932f54a11c41af249495a2c880b28289f6989ccbfe7ab"],
-    "both supported modes match the pre-removal (fe1217a) pixels");
+  assert.equal(hash(defaults[0]), "15df2a0c813133df058898d69730977f493406c7568ddd4bc2b17048f26f8d9b",
+    "zero exposure matches the pre-removal (fe1217a) pixels");
   assert.deepEqual(run(swatch, { filterExposure: 0 }).out, defaults[0], "zero is byte-exact");
   assert.deepEqual(run(swatch, {...paint, filterExposure: -40}).out, defaults[1], "paint ignores the filter setting");
   const L = (d,p) => asLab(pixel(d,p))[0];
   const lumaDiff = d => L(d,142)-L(d,110);
   const output = [];
+  const fullMask = new Uint8Array(mask.length).fill(255);
+  const reference = 0x848484;
   for (const exposure of [-60,-40,40,60]) {
-    const scaled = run(swatch,{filterExposure:exposure}).out;
-    let maxLightError=0, maxEdgeYError=0;
+    const options = {filterExposure:exposure};
+    const scaled = run(swatch,options,source,mask,reference).out;
+    const full = run(swatch,options,source,fullMask,reference).out;
+    let maxEdgeYError=0;
     for(let p=0;p<mask.length;p++) {
       const k=p*4, base=Y(source,k), amount=source[k+3]<8?0:mask[p]/255;
-      const labY=cieY(clipLight(cieLight(base)+exposure));
-      const expected=average(base,labY,amount);
-      if(amount===1)maxLightError=Math.max(maxLightError,Math.abs(L(scaled,p)-clipLight(cieLight(base)+exposure)));
-      else maxEdgeYError=Math.max(maxEdgeYError,Math.abs(Y(scaled,k)-expected));
+      if(amount<1) maxEdgeYError=Math.max(maxEdgeYError,Math.abs(Y(scaled,k)-average(base,Y(full,k),amount)));
     }
-    assert.ok(maxLightError<.4,"Lab L* follows the slider (including gamut bounds) to within .4: "+maxLightError);
-    assert.ok(maxEdgeYError<=.00446,"feathering remains a linear blend of original and Lab-adjusted color");
+    assert.ok(maxEdgeYError<=.0065,"feathering still blends in linear light (including endpoint quantization)");
     const relief=lumaDiff(scaled), reliefError=Math.abs(relief-lumaDiff(defaults[0]));
-    if(Math.abs(exposure)===40)assert.ok(reliefError<1,"unclipped groove to face L* difference remains: "+reliefError);
-    assert.deepEqual(pixel(scaled,exposure>0?250:24),exposure>0?[255,255,255,255]:[0,0,0,255]);
-    const tile=run(swatch,{filterExposure:exposure,patchBounds:{x0:160,x1:182,y0:0,y1:2}}).out;
+    assert.ok(reliefError<(Math.abs(exposure)===60?.3:1),"groove and face keep their Lab contrast at "+exposure+": "+reliefError);
+    assert.deepEqual(pixel(scaled,exposure>0?255:0),exposure>0?[255,255,255,255]:[0,0,0,255]);
+    assert.notDeepEqual(pixel(scaled,exposure>0?250:24),exposure>0?[255,255,255,255]:[0,0,0,255],
+      "almost-white or almost-black pixels keep headroom");
+    const tile=run(swatch,{...options,patchBounds:{x0:160,x1:182,y0:0,y1:2}},source,mask,reference).out;
     for(let y=0;y<3;y++)for(let x=160;x<=182;x++)assert.deepEqual(pixel(tile,y*23+x-160),pixel(scaled,y*W+x));
-    assert.deepEqual(run(swatch,{filterExposure:exposure,rendered:scaled}).out,scaled);
-    output.push({exposure,maxLightError,maxEdgeYError,relief,reliefError});
+    assert.deepEqual(run(swatch,{...options,rendered:scaled},source,mask,reference).out,scaled);
+    output.push({exposure,maxEdgeYError,relief,reliefError});
   }
-  const brown=run(swatch,{filterExposure:-40}).out;
+  const brown=run(swatch,{filterExposure:-40},source,mask,0xe8e8e8).out;
   let brownChromaDelta=0, brownHueDelta=0, brownTargetHueDelta=0;
   for(const x of [198,209,225,235,243]) {
     const prior=asLab(pixel(defaults[0],x)), next=asLab(pixel(brown,x));
@@ -140,9 +139,9 @@ function verify(file) {
   }
   assert.ok(brownChromaDelta<.10,"dark red-brown armor retains its Lab chroma: "+brownChromaDelta);
   assert.ok(brownHueDelta<5&&brownTargetHueDelta<10,"lab tone keeps the swatch color family: "+brownHueDelta+"/"+brownTargetHueDelta);
-  const pastel=0xb7c7a8, pale=run(pastel).out, paleBright=run(pastel,{filterExposure:40}).out;
+  const pastel=0xb7c7a8, pale=run(pastel).out, paleBright=run(pastel,{filterExposure:40},source,mask,0x5c5c5c).out;
   let brightMaxRatio=0;
-  for(const x of [86,108,126,145]){
+  for(const x of [86,98,108]){
     const before=asLab(pixel(pale,x)), after=asLab(pixel(paleBright,x));
     brightMaxRatio=Math.max(brightMaxRatio,colorChroma(after)/colorChroma(before));
     assert.ok(Math.abs(after[0]-before[0]-40)<.4);

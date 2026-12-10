@@ -7645,7 +7645,10 @@
           opts.out = options.out.subarray(4 * ((y - box.y0) * (box.x1 - box.x0 + 1) + start - box.x0));
         } else opts.bounds = span;
         if (options.historyDraft) opts.historyDraft = { ...options.historyDraft, count: options.historyDraft.count + count };
-        const result = ColorRangeRecolor.selectiveColorTransfer(source, W, H, selection, sources[owner], replacement, opts);
+        // A filter operation uses one exposure curve, including partial
+        // rerenders and later brush fixes. Per-part lighting is only for paint.
+        const sample = options.mode === 'color-filter' ? target : sources[owner];
+        const result = ColorRangeRecolor.selectiveColorTransfer(source, W, H, selection, sample, replacement, opts);
         count += result.count;
         bounds = unionBounds(bounds, result.bounds);
       }

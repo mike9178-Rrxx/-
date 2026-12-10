@@ -4,7 +4,7 @@
   "name": "gundam-paint-lab",
   "private": true,
   "scripts": {
-    "test": "node tests/regression.cjs && node tests/recolor-thresholds.cjs && node tests/selection-accuracy.cjs && node tests/edge-band.cjs && node tests/edge-band-real.cjs && node tests/paint-tone.cjs && node tests/paint-dark-finish.cjs && node tests/paint-finish.cjs && node tests/recolor-color-filter.cjs && node tests/ui-smoke.cjs && node tests/direct-selection-brush.cjs && node tests/file-worker-fallback.cjs && node tests/two-paint-modes.cjs && node tests/contour-postprocess.cjs && node tests/selection-brush-snap.cjs && node tests/direct-empty-selection.cjs && node tests/brush-snap-browser.cjs && node tests/colored-edge-veil.cjs",
+    "test": "node tests/regression.cjs && node tests/recolor-thresholds.cjs && node tests/selection-accuracy.cjs && node tests/edge-band.cjs && node tests/edge-band-real.cjs && node tests/paint-tone.cjs && node tests/paint-dark-finish.cjs && node tests/paint-finish.cjs && node tests/paint-render-linear.cjs && node tests/recolor-color-filter.cjs && node tests/filter-exposure-relief.cjs && node tests/ui-smoke.cjs && node tests/direct-selection-brush.cjs && node tests/file-worker-fallback.cjs && node tests/two-paint-modes.cjs && node tests/contour-postprocess.cjs && node tests/selection-brush-snap.cjs && node tests/direct-empty-selection.cjs && node tests/brush-snap-browser.cjs && node tests/colored-edge-veil.cjs",
     "test:parity": "node tests/desktop-web-parity.cjs"
   },
   "version": "0.1.11"

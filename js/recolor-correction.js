@@ -232,7 +232,7 @@
       for (let c = 0; c < 3; c++) {
         const start = before[b + c], end = renderWeights[i] ? pixels[k + c] :
           rgb < 0 ? fixed[b + c] : (rgb >>> (16 - 8 * c)) & 255;
-        const mixed = !photo && opacity > 0 && opacity < 1 ?
+        const mixed = opacity > 0 && opacity < 1 ?
           toSrgb(linear[start] + (linear[end] - linear[start]) * opacity) : start + (end - start) * opacity;
         pixels[k + c] = Math.round(mixed);
       }
