@@ -857,6 +857,65 @@
     return ranges.subarray(0, used);
   }
 
+
+  // Pixel-center coordinates on a cross-section of the contour. Require a
+  // coherent luminance/chroma step on a nearby parallel cross-section too;
+  // an isolated fleck must not become the line used to snap a stroke.
+  function findContourEdge(imageData, W, H, x, y, nx, ny, radius) {
+    const src = imageData?.data || imageData;
+    const normal = Math.hypot(nx, ny);
+    if (!src || !normal || !Number.isFinite(radius) || radius <= 0) return null;
+    nx /= normal; ny /= normal;
+    const bound = Math.min(80, radius);
+    function interpolate(px, py, rgb, index) {
+      const ix = Math.floor(px), iy = Math.floor(py);
+      if (ix < 0 || iy < 0 || ix + 1 >= W || iy + 1 >= H) return false;
+      const a = (iy * W + ix) * 4, b = a + 4, c = a + W * 4, d = c + 4;
+      const tx = px - ix, ty = py - iy;
+      const wa = (1 - tx) * (1 - ty), wb = tx * (1 - ty), wc = (1 - tx) * ty, wd = tx * ty;
+      if (wa * src[a + 3] + wb * src[b + 3] + wc * src[c + 3] + wd * src[d + 3] < 200) return false;
+      for (let ch = 0; ch < 3; ch++) rgb[index + ch] = wa * src[a + ch] + wb * src[b + ch] + wc * src[c + ch] + wd * src[d + ch];
+      return true;
+    }
+    const sample = new Float64Array(6);
+    function delta(px, py, reach = .5) {
+      if (!interpolate(px - nx * reach, py - ny * reach, sample, 0) ||
+          !interpolate(px + nx * reach, py + ny * reach, sample, 3)) return false;
+      for (let ch = 0; ch < 3; ch++) sample[ch] = sample[ch + 3] - sample[ch];
+      return true;
+    }
+    function contrast(r, g, b) {
+      return Math.max(Math.abs(luminance(r, g, b)), .68 * Math.max(Math.abs(r - g), Math.abs(b - g)));
+    }
+    let best = null, bestScore = 0;
+    const steps = Math.floor(bound * 2);
+    for (let step = -steps; step <= steps; step++) {
+      const offset = step * .5;
+      const px = x + offset * nx, py = y + offset * ny;
+      if (!delta(px, py)) continue;
+      const r = sample[0], g = sample[1], b = sample[2];
+      const strength = contrast(r, g, b);
+      if (strength < 16) continue;
+      const energy = r * r + g * g + b * b;
+      // A fine recessed line returns to the same surface across the wider
+      // span. Prefer edges that separate two persistent surfaces.
+      if (!delta(px, py, 3.25) || r * sample[0] + g * sample[1] + b * sample[2] < energy * .45 ||
+          contrast(sample[0], sample[1], sample[2]) < strength * .45) continue;
+      let support = 0;
+      for (let side = -1; side <= 1; side += 2) {
+        if (!delta(px - ny * side, py + nx * side)) continue;
+        if (r * sample[0] + g * sample[1] + b * sample[2] < energy * .35) continue;
+        support = Math.max(support, contrast(sample[0], sample[1], sample[2]));
+      }
+      if (support < Math.max(9, strength * .40)) continue;
+      const score = strength * .8 + Math.min(strength, support) * .2 - Math.abs(offset) * .8;
+      if (score <= bestScore) continue;
+      best = { x: px, y: py, offset, strength };
+      bestScore = score;
+    }
+    return best;
+  }
+
   function* recoverEdges(src, W, H, core, opts, corePixels, storage, sparseOutput = false) {
     const requestedDepth = opts.edgeDepth == null ? +opts.edgeExpand || 0 : +opts.edgeDepth;
     const explicit = +opts.edgeExpand || 0;
@@ -975,6 +1034,19 @@
       }
     }
 
+
+    function fitMixedCoverage(a, b) {
+      const axis = a.map((v, i) => v - b[i]);
+      const power = axis.reduce((sum, v) => sum + v * v, 0);
+      if (power < .0001) return () => 0;
+      return function amount(c) {
+        const t = c.reduce((sum, v, i) => sum + (v - b[i]) * axis[i], 0) / power;
+        if (t < .10 || t > .94 || maxDelta(c, b.map((v, i) => v + t * axis[i])) > 16/255 ||
+            Math.min(maxDelta(c, a), maxDelta(c, b)) < 8/255) return 0;
+        return t;
+      };
+    }
+
     // Find the first real exterior colour, not an arbitrary point on a ramp.
     // It is either a stable flat neighbour or the dark centre of a groove.
     // Look ahead even at 2px so the inferred weights do not change with the menu setting.
@@ -1006,14 +1078,7 @@
           continue;
         }
         if (!strip.length || maxDelta(a, b) < 30/255) return;
-        const axis = a.map((v, i) => v - b[i]);
-        const power = axis.reduce((sum, v) => sum + v * v, 0);
-        function amount(c) {
-          const t = c.reduce((sum, v, i) => sum + (v - b[i]) * axis[i], 0) / power;
-          if (t < .10 || t > .94 || maxDelta(c, b.map((v, i) => v + t * axis[i])) > 16/255 ||
-              Math.min(maxDelta(c, a), maxDelta(c, b)) < 8/255) return 0;
-          return t;
-        }
+        const amount = fitMixedCoverage(a, b);
         if (!flat && !amount(after)) return;
         // A dark outer part is not paint coverage. A proven groove minimum
         // is different: it is kept as an endpoint, with paint on both flanks.
@@ -1043,6 +1108,54 @@
           writeEdge(pixel, ray(origin), weights[i]);
         }
         return; // the outside endpoint is never written
+      }
+    }
+
+
+    // A uniform or slowly shaded rim can sit before the real discontinuity,
+    // so it is not always a color mixture. Require a hard exterior step, a
+    // same-pigment interior anchor and lateral support; stop before that step.
+    // The existing mixture pass remains authoritative for fractional pixels.
+    function snapPaintRim(p, x, y, dx, dy, a) {
+      const inner = at(x - dx, y - dy), first = at(x + dx, y + dy);
+      if (!allowed(first) || !samePaint(a, rgb(first), true) || !allowed(inner) || !coreAt(inner) || !samePaint(rgb(inner), a, true)) return;
+      const extent = Math.min(5, Math.max(3, mixedDepth));
+      const edge = findContourEdge(src, W, H, x, y, dx, dy, extent);
+      if (!edge || edge.offset < 1.25 || edge.offset >= extent || edge.strength < 22) return;
+      let outside = -1, outsideDistance = 0;
+      for (let d = Math.ceil(edge.offset); d <= extent; d++) {
+        const q = at(x + dx * d, y + dy * d), next = at(x + dx * (d + 1), y + dy * (d + 1));
+        if (!visible(q) || !visible(next) || coreAt(q) || coreAt(next)) break;
+        if (samePaint(a, rgb(q), false) || maxDelta(rgb(q), rgb(next)) > 6/255) continue;
+        outside = q; outsideDistance = d; break;
+      }
+      if (outside < 0 || maxDelta(a, rgb(outside)) < 30/255) return;
+      const b = rgb(outside), amount = fitMixedCoverage(a, b);
+      const dark = Y(b) <= Math.min(.25, Y(seed) * .44);
+      const darkAmount = dark && fitMixedCoverage(seed, b);
+      let previous = 1;
+      for (let d = 1; d <= Math.min(2, mixedDepth, outsideDistance - 1); d++) {
+        const q = at(x + d * dx, y + d * dy);
+        if (!mayMix(q) || coreAt(q) || conflicts(q, p)) break;
+        const c = rgb(q);
+        const mixed = amount(c);
+        const solid = !mixed && allowed(q) && d <= edge.offset - .35 && samePaint(a, c, true);
+        if (!solid && (!mixed || mixed > previous - .025 || dark && (mixed < .5 || darkAmount(c) < .5))) break;
+        // Honor an existing mixed sample rather than flattening its weight.
+        if (!solid) previous = mixed;
+        if (weightAt(q)) continue;
+        let supported = false;
+        for (const side of [-1, 1]) {
+          const flank = at(x + d * dx - dy * side, y + d * dy + dx * side);
+          const flankAnchor = at(x - dy * side, y + dx * side);
+          if (mayMix(flank) && flankAnchor >= 0 && coreAt(flankAnchor) &&
+              !conflicts(flankAnchor, p) && (solid ? samePaint(a, rgb(flank), true) :
+                Math.abs(mixed - amount(rgb(flank))) <= .1)) {
+            supported = true; break;
+          }
+        }
+        if (!supported) break;
+        writeEdge(q, p, solid ? 255 : Math.round(mixed * 255));
       }
     }
 
@@ -1136,8 +1249,10 @@
       const a = rgb(p);
       for (const [dx, dy] of dirs) {
         const first = at(x + dx, y + dy), inner = at(x - dx, y - dy);
-        if (mayMix(first) && !coreAt(first) && inner >= 0 && coreAt(inner))
+        if (mayMix(first) && !coreAt(first) && inner >= 0 && coreAt(inner)) {
           recoverMixedRay(p, x, y, dx, dy, a);
+          if (opts.preciseSelection === true && opts.contourSnap !== false && !weightAt(first)) snapPaintRim(p, x, y, dx, dy, a);
+        }
       }
     }
     return { weights: patches || weights, added: added, edgeSamples: edgeSamples };
@@ -1206,7 +1321,7 @@
     return closeAxes >= 2;
   }
 
-  function* findEnclosedHoles(src, W, H, core, queue, count, owners, root, allowed, boundary, storage, finalStart = null, originalCore = null) {
+  function* findEnclosedHoles(src, W, H, core, queue, count, owners, root, allowed, boundary, storage, finalStart = null, originalCore = null, surfaceSpecks = false) {
     const weightAt = pixelReader(core);
     const finalPass = finalStart !== null;
     const coreAt = finalPass ? p => weightAt(p) >= 250 : weightAt;
@@ -1234,7 +1349,7 @@
     const seen = new PixelTiles(Uint8Array, W, H, storage);
     const holes = [];
     const adjacent = storage.array(Int32Array, finalPass ? 8 : 4);
-    const maxArea = finalPass ? 8 : 16, maxSpan = 5;
+    const maxArea = finalPass ? 8 : surfaceSpecks ? 49 : 16, maxSpan = surfaceSpecks ? 8 : 5;
     let work = 0;
     for (let i = finalStart || 0; i < count; i++) {
       if (++work % 1024 === 0) yield;
@@ -1298,6 +1413,10 @@
           }
         }
         if (!enclosed || ((right === left || bottom === top) && cavity.length > 3)) continue;
+        // Extra room is only for compact blemishes on a continuous face.
+        // Never use it to bridge a line, a foreign surface or a real corner.
+        const expanded = surfaceSpecks && (cavity.length > 16 || right-left >= 5 || bottom-top >= 5);
+        if (expanded && (crossesEdge || Math.min(right-left, bottom-top) < 2)) continue;
         if (cavity.every(q => finalPass ? matchesPoreSurface(src, coreAt, q, W) :
             matchesHoleSurface(src, coreAt, q, W, cavity.length <= 4, crossesEdge)) &&
             (!finalPass || cavity.some(q => hasPaintInterior(q, owner, cavity)))) {
@@ -4042,7 +4161,8 @@
             // A previous seed has no say in another seed's topology or weights.
             const scopeOwners = precise ? { get: () => owner } : owners;
             const holes = opts.fillHoles === false ? [] : yield* findEnclosedHoles(src, W, H,
-              scopeMask, frontier, written, scopeOwners, () => 1, scopeAllowed, evidence && evidence.boundary, storage);
+              scopeMask, frontier, written, scopeOwners, () => 1, scopeAllowed, evidence && evidence.boundary, storage,
+              null, null, precise && opts.contourSnap !== false);
             let scopeCount = written;
             if (holes.length && !scopeHolesUnion) scopeHolesUnion = new PixelTiles(Uint8Array, W, H, storage);
             for (let i = 0; i < holes.length; i += 2) {
@@ -7727,6 +7847,7 @@
     packRangeMaps, hydrateRangeMaps, peekRangeMap, rangeMapBytes,
     buildPaintReferencesAsync: buildPaintReferencesAsync,
     refineSelectionEdges: refineSelectionEdges,
+    findContourEdge,
     buildSelectionOutline: buildSelectionOutline,
     measureSelection: measureSelection,
     measureSelectionAsync: measureSelectionAsync,

@@ -75,7 +75,7 @@
       count: 0,
       showRange: true,
       maskPending: false,
-      frozen: false, repairing: false, repairErase: false, repairDiameter: 16, editedMask: false,
+      frozen: false, repairing: false, repairErase: false, repairDiameter: 16, snapToEdge: true, editedMask: false,
       limited: false,         // 检测到可能外溢，已收紧范围
       previewOn: false,       // 只有显式预览后才更新改色预览层
       previewCount: 0,
@@ -877,6 +877,7 @@
     };
     Object.assign(settings.recolor, S.recolor.thresholds);
     settings.recolor.filterExposure = S.recolor.filterExposure;
+    settings.recolor.snapToEdge = S.recolor.snapToEdge;
     settings.recolor.preciseSelection = S.recolor.preciseSelection;
     settings.recolor.includeBackground = S.recolor.includeBackground;
     if (S.recolor.backgroundEdits.length)
@@ -1261,6 +1262,7 @@
     // Projects saved before precise picking keep their legacy masks.
     S.recolor.preciseSelection = settings.recolor?.preciseSelection === true;
     S.recolor.filterExposure = normalizeFilterExposure(settings.recolor?.filterExposure);
+    S.recolor.snapToEdge = settings.recolor?.snapToEdge !== false;
     if (settings.recolor && typeof settings.recolor === 'object') {
       S.recolor.includeBackground = settings.recolor.includeBackground !== false;
       S.recolor.backgroundEdits = (settings.recolor.backgroundEdits || []).map(edit => ({ ...edit }));
@@ -2058,7 +2060,7 @@
     return {
       version: 1, maps, seeds: scope.seeds, target: r.target, referenceY: r.paintReferenceY ?? null,
       frozen: !!r.frozen, edited: !!r.editedMask, repairing: !!(paintComparison?.repairing ?? r.repairing),
-      erase: !!(paintComparison?.erase ?? r.repairErase), straight: !!straightRepairMode, edge: $('#recolorRepairEdge').checked,
+      erase: !!(paintComparison?.erase ?? r.repairErase), straight: !!straightRepairMode, edge: r.snapToEdge,
       diameter: r.repairDiameter, showRange: !!r.showRange,
       preview: !!(paintComparison?.preview ?? r.previewOn), limited: !!r.limited,
       view: { zoom: camera.zoom, panX: camera.panX, panY: camera.panY, userZoomed: camera.userZoomed, width: viewW, height: viewH },
@@ -2129,7 +2131,6 @@
     repairExclusions = maps.brushExclusion || null;
     exclusionRevision++;
     straightRepairMode = trial.repairing && trial.straight;
-    $('#recolorRepairEdge').checked = trial.edge;
     if (maps.pendingMaterial) {
       r.pendingMaterialWeights = maps.pendingMaterial;
       r.pendingMaterialCount = countWeights(maps.pendingMaterial);
@@ -2990,7 +2991,9 @@
     const r = diameter * S.zoom / 2;
     const tip = repair && diameter === 1 ? recolorBrushPoint(S.pointer) : S.pointer;
     const x = S.panX + tip.x * S.zoom, y = S.panY + tip.y * S.zoom;
-    const pad = Math.ceil((r + 3) * dpr), side = 2 * pad + 2;
+    const snap = repair && S.drag?.type === 'recolorRepair' ? S.drag.edgeMark : null;
+    const reach = snap ? Math.max(r, Math.hypot(snap.x-tip.x, snap.y-tip.y)*S.zoom) : r;
+    const pad = Math.ceil((reach + (snap ? 8 : 3)) * dpr), side = 2 * pad + 2;
     // Keep the cursor bitmap bounded by the viewport even at maximum zoom.
     const width = Math.min(view.width, side), height = Math.min(view.height, side);
     const left = side >= view.width ? 0 : Math.floor(x * dpr) - pad;
@@ -3002,8 +3005,8 @@
     cursorLayer.style.transform = `translate(${left / dpr}px,${top / dpr}px)`;
     if (lastCursor && cursorLayer.width === width && cursorLayer.height === height &&
         lastCursor.r === r && Math.abs(lastCursor.cx - cx) < .00001 && Math.abs(lastCursor.cy - cy) < .00001 &&
-        lastCursor.tool === S.tool && lastCursor.color === color && lastCursor.repair === repair && lastCursor.erase === erase) return;
-    lastCursor = { cx, cy, r, tool: S.tool, color, repair, erase };
+        lastCursor.tool === S.tool && lastCursor.color === color && lastCursor.repair === repair && lastCursor.erase === erase && lastCursor.snap === snap) return;
+    lastCursor = { cx, cy, r, tool: S.tool, color, repair, erase, snap };
     if (cursorLayer.width !== width || cursorLayer.height !== height) {
       cursorLayer.width = width;
       cursorLayer.height = height;
@@ -3042,6 +3045,15 @@
       if (!erase) { cursorCtx.moveTo(cx, cy - half); cursorCtx.lineTo(cx, cy + half); }
       cursorCtx.strokeStyle = 'rgba(0,0,0,.8)'; cursorCtx.lineWidth = 3; cursorCtx.stroke();
       cursorCtx.strokeStyle = 'white'; cursorCtx.lineWidth = 1; cursorCtx.stroke();
+    }
+    if (snap) {
+      const sx = cx + (snap.x-tip.x)*S.zoom, sy = cy + (snap.y-tip.y)*S.zoom;
+      const dx = -snap.ny * 5, dy = snap.nx * 5;
+      cursorCtx.beginPath();
+      cursorCtx.moveTo(sx-dx, sy-dy); cursorCtx.lineTo(sx+dx, sy+dy);
+      cursorCtx.lineCap = 'round';
+      cursorCtx.strokeStyle = 'rgba(0,0,0,.7)'; cursorCtx.lineWidth = 4; cursorCtx.stroke();
+      cursorCtx.strokeStyle = '#65f5ea'; cursorCtx.lineWidth = 2; cursorCtx.stroke();
     }
     cursorCtx.restore();
   }
@@ -5132,7 +5144,7 @@
     for (const [id, erase] of [['recolorSelectBrush', false], ['recolorSelectEraser', true]]) {
       const button = $('#' + id);
       const active = directBrush && S.recolor.repairErase === erase;
-      button.disabled = !recolorWeightKey() || brushing || S.processing || S.recolor.maskPending || appliedRepairMode;
+      button.disabled = !S.img || !S.recolorImage || brushing || S.processing || S.recolor.maskPending || appliedRepairMode;
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
     }
@@ -5161,6 +5173,7 @@
     el.recolorRepairControls.hidden = !repairing && !appliedRepairMode;
     $('#recolorRepairEdgeControl').hidden = !repairing || appliedRepairMode;
     $('#recolorRepairEdge').disabled = brushing || straightRepairMode;
+    $('#recolorRepairEdge').checked = S.recolor.snapToEdge;
     const straight = $('#recolorRepairStraight');
     straight.disabled = brushing || S.recolor.maskPending;
     straight.classList.toggle('active', straightRepairMode);
@@ -6437,10 +6450,10 @@
 
   function useDirectSelectionTool(erase) {
     const r = S.recolor;
-    if (!S.img || !recolorWeightKey() || S.processing || r.maskPending || S.drag) return;
+    if (!S.img || !S.recolorImage || S.processing || r.maskPending || S.drag || (erase && !recolorWeightKey())) return;
     closeAppliedRepair();
     clearRecolorCorrection();
-    if (!r.repairing) beginRecolorRepair();
+    if (!r.repairing) beginRecolorRepair(!erase);
     if (!r.repairing) return;
     directSelectionTool = 'brush';
     setRecolorRepairErase(erase);
@@ -6455,10 +6468,10 @@
     return true;
   }
 
-  function beginRecolorRepair() {
+  function beginRecolorRepair(allowBlank = false) {
     lightAnchorPickWeights = null;
     const r = S.recolor;
-    if (!S.img || !recolorWeightKey() || S.processing || r.repairing || S.drag || (r.frozen && r.maskPending)) return;
+    if (!S.img || (!recolorWeightKey() && allowBlank !== true) || S.processing || r.repairing || S.drag || (r.frozen && r.maskPending)) return;
     clearAutoCorrections();
     cancelBackgroundMode();
     invalidateRecolorWork(false);
@@ -6709,10 +6722,9 @@
 
   function visitRecolorBrushSegment(from, to, diameter, hardErase, visit, edge) {
     const radius = diameter / 2;
-    const outerRadius = radius + (hardErase ? 0 : .5) + (edge ? 2 : 0);
+    const outerRadius = radius + (hardErase ? 0 : .5) + (edge?.expansion || 0);
     const outerSquared = outerRadius * outerRadius;
     const innerSquared = (radius - .5) * (radius - .5);
-    const edgeInnerSquared = Math.max(0, radius - 2.5) ** 2;
     const x0 = Math.max(0, Math.floor(Math.min(from.x, to.x) - outerRadius));
     const y0 = Math.max(0, Math.floor(Math.min(from.y, to.y) - outerRadius));
     const x1 = Math.min(S.W - 1, Math.floor(Math.max(from.x, to.x) + outerRadius));
@@ -6727,10 +6739,9 @@
         const distanceSquared = sx * sx + sy * sy;
         if (distanceSquared > outerSquared) continue;
         let strength;
-        if (edge && distanceSquared >= edgeInnerSquared) {
-          const distance = Math.sqrt(distanceSquared);
-          const adjusted = Math.max(0, radius + edge(t, sx, sy, distance));
-          strength = hardErase ? (distance <= adjusted ? 255 : 0) : Math.round(255 * clamp(adjusted + .5 - distance, 0, 1));
+        if (edge) {
+          const margin = edge(t, sx, sy, Math.sqrt(distanceSquared));
+          strength = hardErase ? (margin >= 0 ? 255 : 0) : Math.round(255 * clamp(margin + .5, 0, 1));
         } else {
           strength = hardErase || distanceSquared <= innerSquared ? 255 :
             Math.round(255 * clamp(radius + .5 - Math.sqrt(distanceSquared), 0, 1));
@@ -6850,21 +6861,28 @@
   }
 
   function selectionBrushEdge(drag, from, to) {
+    drag.edgeMark = null;
     if (!drag.alongEdge) return null;
     const dx = to.x - from.x, dy = to.y - from.y, movement = Math.hypot(dx, dy);
-    const previous = drag.edgeDirection;
     if (movement) {
-      const straight = previous && previous.x * dx + previous.y * dy > .55 * movement * Math.hypot(previous.x, previous.y);
-      const keep = straight ? Math.max(0, 1 - movement / 5) : 0;
-      drag.edgeDirection = { x: dx + (keep ? keep * previous.x : 0), y: dy + (keep ? keep * previous.y : 0) };
-      if (previous && !straight) return null;
+      const direction = { x: dx / movement, y: dy / movement }, previous = drag.edgeDirection;
+      const sameSide = previous && previous.x * direction.x + previous.y * direction.y > .65;
+      if (sameSide) {
+        const smooth = Math.max(0, .5 - movement / 12);
+        direction.x += smooth * previous.x;
+        direction.y += smooth * previous.y;
+        const length = Math.hypot(direction.x, direction.y);
+        direction.x /= length; direction.y /= length;
+      }
+      drag.edgeDirection = direction;
     }
-    if (!drag.edgeDirection) return null;
-    return PhotoEdgeBrush.segment({ gray: S.gray, width: S.W, height: S.H, radius: drag.diameter / 2, erase: drag.erase,
-      limit: 2 * Math.min(1, S.W / S.origW, S.H / S.origH), selection(p) {
+    const edge = PhotoEdgeBrush.segment({ data: S.srcData.data, width: S.W, height: S.H,
+      radius: drag.diameter / 2, erase: drag.erase, selection(p) {
         const start = p - p % 128, saved = drag.repairPatch.blocks.get(start);
         return saved ? saved[p - start] : S.recolor.weights[p];
       } }, from, to, drag.edgeDirection);
+    drag.edgeMark = edge?.mark || null;
+    return edge;
   }
 
   // Keep the player-visible composite, including other layers, inside the changed region.
@@ -6909,10 +6927,34 @@
     vctx.restore();
   }
 
+  function startDrawnRecolorSelection(point) {
+    const { recolor: r, W, H } = S;
+    const x = workPixel(point.x), y = workPixel(point.y);
+    const p = y * W + x, data = S.srcData.data;
+    if (!insideWorkImage(x, y) || data[p * 4 + 3] < 8 || !recolorPickAllowed(p)) return false;
+    const sampled = sampleRecolorColor(data, W, H, x, y, q => recolorPickAllowed(q));
+    if (!sampled || !canAllocateProjectBytes(W * H)) return false;
+    // The first brush point supplies the usual photo color reference, but
+    // only the stroke contributes pixels. Editable, preview and apply maps
+    // then follow the same path as a corrected automatic selection.
+    const target = recolorPack(sampled.r, sampled.g, sampled.b);
+    r.target = target;
+    r.targetHex = rgbToHex(target);
+    r.seeds = [{ x, y, target, ...(sampled.anchor ? { sampleAnchor: sampled.anchor } : {}),
+      ...(sampled.detailDirection ? { detailDirection: sampled.detailDirection } : {}) }];
+    r.paintReferenceY = null;
+    r.weights = new Uint8Array(W * H);
+    r.count = 0;
+    r.editedMask = true;
+    r.showRange = true;
+    r.debug = r.diagnostics = null;
+    return true;
+  }
+
   function drawRecolorRepairStroke(pt, straight = false) {
     const drag = S.drag, r = S.recolor;
-    if (!r.weights) return;
     const to = recolorBrushPoint(pt), from = drag.last || to;
+    if (!r.weights && (drag.erase || !startDrawnRecolorSelection(from))) return;
     if (!straight && drag.last && from.x === to.x && from.y === to.y) return;
     protectionPenFeedback(drag, to);
     drag.last = to;
@@ -9430,7 +9472,7 @@
       if (!S.recolor.repairing || (e.button !== 0 && e.button !== 2)) return;
       e.preventDefault();
       if (straightRepairMode) { clickStraightRepair(e, pt); return; }
-      S.drag = selectionRepairDrag(e.pointerId, brushWriteAction(e).erase, $('#recolorRepairEdge').checked);
+      S.drag = selectionRepairDrag(e.pointerId, brushWriteAction(e).erase, S.recolor.snapToEdge);
       updateRecolorUI();
       drawRecolorRepairStroke(pt);
       try { view.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -12254,7 +12296,10 @@
       markPhotoTrialChanged();
       updateRecolorBar(); requestRender();
     });
-    $('#recolorRepairEdge').addEventListener('change', markPhotoTrialChanged);
+    $('#recolorRepairEdge').addEventListener('change', event => {
+      S.recolor.snapToEdge = event.target.checked;
+      markProjectDirty('调整沿边吸附');
+    });
     function changeRecolorRepairDiameter(value) {
       S.recolor.repairDiameter = value;
       markPhotoTrialChanged();

@@ -1,89 +1,96 @@
-/* Refine the outside rim of a moving photo selection brush in image space. */
+/* Keep the outside of a photo selection brush on a supported image edge. */
 (function (global) {
   'use strict';
 
-  function sample(gray, width, x, y) {
-    // Pixel centres have coordinates (x+.5,y+.5) in the brush rasterizer.
-    x -= .5; y -= .5;
-    const ix = Math.floor(x), iy = Math.floor(y), p = iy * width + ix;
-    const fx = x - ix, fy = y - iy;
-    const top = gray[p] + fx * (gray[p + 1] - gray[p]);
-    const bottom = gray[p + width] + fx * (gray[p + width + 1] - gray[p + width]);
-    return top + fy * (bottom - top);
-  }
-
-  // Locate a persistent step across the expected rim. A dark groove (down
-  // and back up), two nearby steps or a gradual shading ramp are ambiguous.
-  function crossing(line, limit) {
-    const a = (line[0] + line[1] + line[2]) / 3;
-    const b = (line[10] + line[11] + line[12]) / 3;
-    const contrast = Math.abs(b - a), sign = b > a ? 1 : -1;
-    if (contrast < 22) return null;
-    let travel = 0, lo = null, mid = null, hi = null;
-    for (let i = 1; i < line.length; i++) {
-      const before = sign * (line[i-1] - a), after = sign * (line[i] - a);
-      travel += Math.abs(after - before);
-      if (after <= before) continue;
-      const at = fraction => i - 7 + (fraction * contrast - before) / (after - before);
-      if (lo === null && before <= contrast * .2 && after >= contrast * .2) lo = at(.2);
-      if (mid === null && before <= contrast * .5 && after >= contrast * .5) mid = at(.5);
-      if (hi === null && before <= contrast * .8 && after >= contrast * .8) hi = at(.8);
-    }
-    if (lo === null || mid === null || hi === null || hi - lo > 2.8 ||
-        travel > contrast + Math.max(16, contrast * .48) || Math.abs(mid) > limit) return null;
-    return { offset: mid, sign };
-  }
-
-  function supportedRim(options, x, y, tx, ty, nx, ny, line) {
-    const {gray, width, height, radius, limit, selection} = options;
-    const cx = x + nx * radius, cy = y + ny * radius;
-    if (cx < 11 || cy < 11 || cx > width - 11 || cy > height - 11) return null;
-    const at = distance => Math.floor(cy + ny * distance) * width + Math.floor(cx + nx * distance);
-    // Established solid coverage on both sides is poor evidence of the
-    // outside of a part. In an empty gap the photograph can still provide it.
-    const inward = selection(at(-4)), outward = selection(at(4));
-    if (options.erase ? inward < 32 && outward < 32 : inward > 223 && outward > 223) return null;
-    const scans = [];
-    for (const along of [-3.5, 0, 3.5]) {
-      for (let i = 0; i < 13; i++) {
-        line[i] = sample(gray, width, cx + along * tx + (i - 6) * nx, cy + along * ty + (i - 6) * ny);
-      }
-      const edge = crossing(line, along ? limit + 1.25 : limit);
-      if (!edge || (scans.length && edge.sign !== scans[0].sign)) return null;
-      scans.push(edge);
-    }
-    const [left, center, right] = scans.map(edge => edge.offset);
-    if (Math.abs(left - right) > 2.4 || Math.abs(center - (left + right) / 2) > .7) return null;
-    // A correctly aimed antialiased rim already covers part of the optical
-    // transition. Move only the excess beyond three quarters of a source
-    // pixel, so JPEG subpixel phase cannot drag paint across the edge.
-    return Math.sign(center) * Math.max(0, Math.abs(center) - limit * .375);
-  }
-
   function segment(options, from, to, direction) {
-    const length = Math.hypot(direction.x, direction.y);
-    if (!length || options.limit <= 0 || !options.gray) return null;
-    const tx = direction.x / length, ty = direction.y / length, nx = -ty, ny = tx;
-    const dx = to.x - from.x, dy = to.y - from.y;
-    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 3));
-    const positive = new Float32Array(steps + 1), negative = new Float32Array(steps + 1);
-    const line = new Float32Array(13);
-    let supported = false;
-    for (let i = 0; i <= steps; i++) {
-      const x = from.x + dx * i / steps, y = from.y + dy * i / steps;
-      const left = supportedRim(options, x, y, tx, ty, nx, ny, line);
-      const right = supportedRim(options, x, y, tx, ty, -nx, -ny, line);
-      if ((left === null) === (right === null)) continue;
-      positive[i] = left; negative[i] = right; supported = true;
+    const { data, width, height, radius, selection, erase } = options;
+    if (!data || radius <= 0) return null;
+    const findEdge = global.ColorRangeRecolor.findContourEdge;
+    if (!findEdge) return null;
+
+    const length = direction && Math.hypot(direction.x, direction.y);
+    // A click has no tangent yet. Use the same contour finder in a few
+    // orientations so the first footprint cannot leave an unsnapped notch.
+    const normals = length ? [[-direction.y / length, direction.x / length]] :
+      [[1, 0], [0, 1], [Math.SQRT1_2, Math.SQRT1_2], [-Math.SQRT1_2, Math.SQRT1_2]];
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 2.5));
+    const hits = new Array(steps + 1);
+    let expansion = 0, mark = null;
+
+    function at(x, y) {
+      return x >= 0 && y >= 0 && x < width && y < height ? selection(Math.floor(y)*width+Math.floor(x)) : 0;
     }
-    if (!supported) return null;
-    return function adjust(t, sx, sy, distance) {
-      const dot = nx * sx + ny * sy;
-      // Preserve round caps facing along the stroke as well as its middle.
-      const taper = Math.min(1, Math.max(0, (Math.abs(dot) / Math.max(.5, distance) - .65) / .35));
-      const offsets = dot >= 0 ? positive : negative, u = t * steps, i = Math.min(steps - 1, Math.floor(u));
-      return taper * (offsets[i] + (offsets[i+1] - offsets[i]) * (u - i));
-    };
+    function rim(x, y, nx, ny) {
+      const edge = findEdge(data, width, height, x + nx*radius - .5, y + ny*radius - .5, nx, ny, radius);
+      if (!edge) return null;
+      const distance = radius + edge.offset;
+      if (distance < 0 || distance > 2 * radius) return null;
+      const ex = edge.x + .5, ey = edge.y + .5;
+      const inside = at(ex-2*nx, ey-2*ny), outside = at(ex+2*nx, ey+2*ny);
+      if (erase ? inside < 32 && outside < 32 : inside > 223 && outside > 223) return null;
+      return { nx, ny, distance, x: ex, y: ey, strength: edge.strength,
+        score: Math.abs(edge.offset) - Math.min(.75, edge.strength / 180) };
+    }
+    const caps = [];
+    for (let i = 0; i <= steps; i++) {
+      const x = from.x+(to.x-from.x)*i/steps, y = from.y+(to.y-from.y)*i/steps;
+      const candidates = [];
+      for (const [nx, ny] of normals) {
+        const positive = rim(x, y, nx, ny), negative = rim(x, y, -nx, -ny);
+        // Two equally plausible opposite rims suggest a narrow feature.
+        if (positive && negative && Math.abs(positive.score-negative.score) < 1.25) continue;
+        const hit = positive && (!negative || positive.score < negative.score) ? positive : negative;
+        if (hit) candidates.push(hit);
+      }
+      candidates.sort((a,b)=>a.score-b.score);
+      let best = candidates[0];
+      if (!length) {
+        const rimX = candidates.find(c => c.ny === 0 && c.distance < radius);
+        const rimY = candidates.find(c => c.nx === 0 && c.distance < radius);
+        // Check whether both hits are the same diagonal edge, or two
+        // distinct sides of a corner that the initial tap must respect.
+        if (rimX && rimY && !findEdge(data, width, height,
+          (rimX.x+rimY.x)/2-.5, (rimX.y+rimY.y)/2-.5, rimX.nx, rimY.ny, 1)) {
+          best = rimX;
+          if (!caps.length) caps.push(rimY);
+        }
+      }
+      if (best) {
+        hits[i] = best;
+        expansion = Math.max(expansion, best.distance - radius);
+        mark = best;
+      }
+    }
+    if (length) {
+      const tx=direction.x/length, ty=direction.y/length;
+      const front = rim(to.x, to.y, tx, ty), back = rim(from.x, from.y, -tx, -ty);
+      // At a corner, the leading/trailing cap can reach the second boundary.
+      // A cap may clip this overlap but never stretch the stroke along its path.
+      for (const hit of [front, back]) if (hit && hit.distance < radius && hit.strength >= 26) caps.push(hit);
+    }
+    if (!mark && !caps.length) return null;
+
+    function boundaryMargin(t, sx, sy, distance) {
+      const u = t * steps, lo = Math.min(steps - 1, Math.floor(u)), mix = u - lo;
+      const a = hits[lo], b = hits[lo + 1], chosen = mix < .5 ? a : b;
+      let capMargin = Infinity;
+      if (caps.length) {
+        const x = from.x+(to.x-from.x)*t + sx, y = from.y+(to.y-from.y)*t + sy;
+        for (const cap of caps) capMargin = Math.min(capMargin, cap.nx*(cap.x-x) + cap.ny*(cap.y-y));
+      }
+      const standard = radius - distance;
+      if (!chosen) return Math.min(standard, capMargin);
+      const support = a && b && a.nx*b.nx+a.ny*b.ny > .9 ? a.distance + mix*(b.distance - a.distance) : chosen.distance;
+      const outward = chosen.nx*sx+chosen.ny*sy;
+      // Only expand toward the boundary. A line closer than the nominal
+      // rim clips the footprint even if the cursor already overlaps it.
+      if (outward <= 0 && support > 0) return Math.min(standard, capMargin);
+      const taper = Math.min(1, Math.max(0, (outward / Math.max(.5, distance) - .65) / .35));
+      return Math.min(standard + Math.max(0, support-radius)*taper, support-outward, capMargin);
+    }
+    boundaryMargin.expansion = expansion;
+    boundaryMargin.mark = hits[steps] || caps[0] || null;
+    return boundaryMargin;
   }
 
   global.PhotoEdgeBrush = { segment };
