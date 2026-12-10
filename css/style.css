@@ -1042,6 +1042,7 @@ input[type="range"]::-moz-range-track { height: 4px; border-radius: 3px; backgro
   white-space: nowrap;
   overflow: hidden;
 }
+.statusbar:has(#fileWorkerNotice:not([hidden])) #toolTips { display: none; }
 .statusbar b { color: #535650; font-weight: 500; }
 .statusbar .dot { width: 3px; height: 3px; border-radius: 50%; background: #bfbab0; }
 .statusbar .spacer { flex: 1; }

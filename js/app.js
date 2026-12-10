@@ -1030,23 +1030,32 @@
   // a small key until the list is edited, removed or released with its project.
   const draftPalettes = new WeakMap();
   let autosaveRetryPending = false;
+  let draftWorkerDisabled = false;
 
   function writeDraftInWorker(project, transfers) {
     return new Promise((resolve, reject) => {
-      const worker = new Worker('js/draft-worker.js');
+      let worker;
       function finish(error, reply) {
-        worker.terminate();
+        worker?.terminate();
         if (error) reject(error); else resolve(reply);
       }
-      worker.onerror = event => { event.preventDefault(); finish(new Error(event.message || '恢复记录线程未启动')); };
-      worker.onmessageerror = () => finish(new Error('恢复记录线程消息无效'));
+      function unavailable(error) {
+        // Do not rebuild and transfer another Worker snapshot on a file origin
+        // that already rejected the Worker. A failed storage write is different.
+        if (location.protocol === 'file:') draftWorkerDisabled = true;
+        finish(error);
+      }
+      try { worker = new Worker('js/draft-worker.js'); }
+      catch (error) { unavailable(error); return; }
+      worker.onerror = event => { event.preventDefault(); unavailable(new Error(event.message || '恢复记录线程未启动')); };
+      worker.onmessageerror = () => unavailable(new Error('恢复记录线程消息无效'));
       worker.onmessage = ({data}) => {
         const error = data.ok ? null : new Error(data.error);
         if (error && data.paletteMiss) error.name = 'DraftPaletteMiss';
         finish(error, data);
       };
       try { worker.postMessage(project, transfers); }
-      catch (error) { finish(error); }
+      catch (error) { unavailable(error); }
     });
   }
 
@@ -1072,6 +1081,16 @@
     }
     if (!ready()) return null;
     const encoded = { source, recolor: recolor || '' }, pendingHistory = new Map();
+    const projectId = S.projectId;
+    const writeLocally = async () => {
+      if (!ready()) return null;
+      const [sourceURL, recolorURL] = await Promise.all([source, recolor || ''].map(ProjectPersistence.draftPngURL));
+      if (!ready()) return null;
+      await writeAutosaveDraft(collectProjectSnapshot({source: sourceURL, recolor: recolorURL}, null, pendingHistory));
+      for (const [view, blob] of pendingHistory) draftHistoryBlobs.set(view, blob);
+      return { id: projectId };
+    };
+    if (draftWorkerDisabled) return writeLocally();
     const list = S.variants;
     let palette = draftPalettes.get(list);
     if (!palette || palette.generation !== loadGen || palette.width !== S.W || palette.height !== S.H) {
@@ -1102,7 +1121,6 @@
       }
       return writeDraftInWorker(snapshot, transfers);
     };
-    const projectId = S.projectId;
     try {
       let reply;
       try { reply = await submit(); }
@@ -1117,15 +1135,10 @@
       palette.key = reply.paletteKey;
       for (const [view, id] of pendingHistory) draftHistoryBlobs.set(view, reply.historyBlobs[id]);
     } catch {
-      // File origins and worker failures still use the same snapshot and
-      // transactional draft path on the main thread.
+      // The Worker can detach its transfers; build a fresh local snapshot.
       palette.key = null;
-      if (!ready()) return null;
       pendingHistory.clear();
-      const [sourceURL, recolorURL] = await Promise.all([source, recolor || ''].map(ProjectPersistence.draftPngURL));
-      if (!ready()) return null;
-      await writeAutosaveDraft(collectProjectSnapshot({source: sourceURL, recolor: recolorURL}, null, pendingHistory));
-      for (const [view, blob] of pendingHistory) draftHistoryBlobs.set(view, blob);
+      return writeLocally();
     }
     return { id: projectId };
   }
@@ -4154,6 +4167,34 @@
     S.recolor.timings.workerContextBytes = 0;
   }
 
+  function noteRangeWorkerFailure(error) {
+    S.recolor.timings.workerFallbackReason = error.message;
+    if (location.protocol !== 'file:' || workerUnavailable) return;
+    workerUnavailable = true;
+    $('#fileWorkerNotice').hidden = false;
+  }
+
+  function rangeWorkerEnabled() {
+    if (workerUnavailable) return false;
+    if (typeof window.Worker === 'function') return true;
+    if (location.protocol === 'file:') noteRangeWorkerFailure(new Error('Worker unavailable'));
+    return false;
+  }
+
+  function failRangeWorker(worker, error) {
+    if (worker !== recolorWorker) return;
+    noteRangeWorkerFailure(error);
+    discardRangeWorker();
+    activeRange?.reply?.reject(error);
+  }
+
+  function cancelRangeWorker(job) {
+    const worker = recolorWorker;
+    if (!job.reply || !worker) return;
+    try { worker.postMessage({ type: 'cancel', id: job.id, version: job.version }); }
+    catch (error) { failRangeWorker(worker, error); }
+  }
+
   // The original pixels outlive preview, paint, undo and scope changes.
   // Keep one analysis per source. The Worker keeps its copy for subsequent ranges.
   function warmPhotoBackground() {
@@ -4184,31 +4225,35 @@
     const stale = () => photoBackgroundCache !== cache || S.srcData?.data !== cache.data;
     let backend = 'chunked', peak = 0;
     const job = { data: cache.data, W, H, options: {} };
-    if (!workerUnavailable && window.Worker && !activeRange?.reply) {
+    if (rangeWorkerEnabled() && !activeRange?.reply) {
       const context = describeRangeContext(job);
       if (canAllocateProjectBytes(context.updateBytes + W * H * 2)) {
         let timer, worker;
         try {
           worker = openRangeWorker();
-          sendRangeContext(worker, job, context);
-          const reply = await new Promise((resolve, reject) => {
-            cache.reply = { resolve, reject };
-            timer = setTimeout(() => reject(new Error('背景分析线程超时')), 30000);
-            worker.postMessage({ type: 'photo-background', sourceId: cache.sourceId,
-              budget: S.memoryBudgetBytes - estimateRuntimeBytes() });
-          });
-          if (stale()) return null;
-          if (reply.error) throw new Error(reply.error);
-          cache.map = reply.map;
-          peak = reply.peak || 0;
-          workerPhotoSourceId = cache.sourceId;
-          t.workerContextBytes += photoBackgroundBytes(cache.map);
-          backend = 'worker';
+          if (worker) {
+            sendRangeContext(worker, job, context);
+            const reply = await new Promise((resolve, reject) => {
+              cache.reply = { resolve, reject };
+              timer = setTimeout(() => reject(new Error('背景分析线程超时')), 30000);
+              worker.postMessage({ type: 'photo-background', sourceId: cache.sourceId,
+                budget: S.memoryBudgetBytes - estimateRuntimeBytes() });
+            });
+            if (stale()) return null;
+            if (reply.error) {
+              t.workerFallbackReason = reply.error;
+              discardRangeWorker();
+            } else {
+              cache.map = reply.map;
+              peak = reply.peak || 0;
+              workerPhotoSourceId = cache.sourceId;
+              t.workerContextBytes += photoBackgroundBytes(cache.map);
+              backend = 'worker';
+            }
+          }
         } catch (error) {
           if (stale()) return null;
-          if (worker && worker === recolorWorker) discardRangeWorker();
-          if (location.protocol === 'file:') workerUnavailable = true;
-          t.workerFallbackReason = error.message;
+          if (worker) failRangeWorker(worker, error);
         } finally { clearTimeout(timer); cache.reply = null; cache.workingBytes = 0; }
       }
     }
@@ -4259,7 +4304,7 @@
     if (activeRange && activeRange.cancelledAt == null) {
       activeRange.cancelledAt = performance.now();
       activeRange.cancelPhase = activeRange.phase;
-      if (activeRange.reply) recolorWorker.postMessage({ type: 'cancel', id: activeRange.id, version: activeRange.version });
+      cancelRangeWorker(activeRange);
     }
     if (imageChanged && workerContext && workerContext.sourceId !== recolorArrayId(S.srcData?.data)) {
       discardRangeWorker();
@@ -4269,7 +4314,10 @@
 
   function openRangeWorker() {
     if (recolorWorker) return recolorWorker;
-    const worker = new Worker('js/recolor-worker.js');
+    if (!rangeWorkerEnabled()) return null;
+    let worker;
+    try { worker = new Worker('js/recolor-worker.js'); }
+    catch (error) { noteRangeWorkerFailure(error); return null; }
     recolorWorker = worker;
     worker.onmessage = function (event) {
       const message = event.data;
@@ -4286,9 +4334,7 @@
     };
     worker.onerror = worker.onmessageerror = function (event) {
       event.preventDefault();
-      if (worker !== recolorWorker) return;
-      if (activeRange?.reply) activeRange.reply.reject(new Error('Worker unavailable'));
-      else discardRangeWorker();
+      failRangeWorker(worker, new Error(event.message || 'Worker unavailable'));
     };
     return worker;
   }
@@ -4362,17 +4408,21 @@
 
   async function runRangeOnWorker(job, context) {
     const worker = openRangeWorker();
-    sendRangeContext(worker, job, context);
-    const options = Object.assign({}, job.options);
-    for (const key of recolorContextKeys) delete options[key];
+    if (!worker) return null;
     let timer;
     try {
+      sendRangeContext(worker, job, context);
+      const options = Object.assign({}, job.options);
+      for (const key of recolorContextKeys) delete options[key];
       return await new Promise(function (resolve, reject) {
         job.reply = { resolve, reject };
         timer = setTimeout(() => reject(new Error('Worker timeout')), 30000);
         worker.postMessage({ type: 'range', id: job.id, version: job.version, sourceId: context.sourceId,
           queuedAt: job.queuedAt, workBudgetBytes: job.workBudgetBytes, options });
       });
+    } catch (error) {
+      failRangeWorker(worker, error);
+      return null;
     } finally {
       clearTimeout(timer);
       job.reply = null;
@@ -4387,7 +4437,7 @@
     try { background = await getPhotoBackgroundForView(); }
     catch (error) { if (!job.options.includeBackground) throw error; }
     if (cancelled()) return null;
-    if (!workerUnavailable && window.Worker) {
+    if (rangeWorkerEnabled()) {
       const context = describeRangeContext(job);
       let message;
       if (!budgetRange(job, context)) {
@@ -4398,13 +4448,7 @@
       } else {
         S.recolor.backend = 'worker';
         job.phase = t.activeRangePhase = 'worker';
-        try { message = await runRangeOnWorker(job, context); }
-        catch (error) {
-          discardRangeWorker();
-          // HTTP failures retry with a fresh Worker on the next request.
-          workerUnavailable = location.protocol === 'file:';
-          t.workerFallbackReason = error.message;
-        }
+        message = await runRangeOnWorker(job, context);
       }
       if (message?.code === 'RANGE_MEMORY_BUDGET' && !cancelled()) {
         discardRangeWorker();
