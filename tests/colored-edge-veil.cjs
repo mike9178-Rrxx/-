@@ -34,6 +34,11 @@ for(const file of ['../js/color-range-recolor.js','../js/desktop/color-range-rec
       api.selectiveColorTransfer(out,W,H,result,target,'#101354',{
         mode,referenceSpace:'photo',originalData:data,paintFinish:true,paintShape:true
       });
+      if (mode==='color-filter') {
+        const inPlace = data.slice();
+        api.selectiveColorTransfer(inPlace,W,H,result,target,'#101354',{mode,referenceSpace:'photo'});
+        assert.deepEqual(inPlace,out,'in-place filtering reads immutable original flanks');
+      }
       return out;
     });
     for(let y=17;y<=62;y++){

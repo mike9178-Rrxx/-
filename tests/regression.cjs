@@ -245,25 +245,20 @@ const server = http.createServer((req,res) => {
   const lightAt=(pixels,i)=>linearLight(Array.from(pixels.subarray(i*4,i*4+3)));
   const grad=makeData([[220,40,50],[90,20,25]]);
   const beforeLuma=[0,1].map(i=>lightAt(grad,i));
-  const transfer=CRR.selectiveColorTransfer(grad,2,1,{weights:new Uint8Array([255,255]),count:2},target,{r:40,g:210,b:60},{mode:'color-filter',collect:true});
+  const green={r:40,g:210,b:60};
+  const transfer=CRR.selectiveColorTransfer(grad,2,1,{weights:new Uint8Array([255,255]),count:2},{r:220,g:40,b:50},green,{mode:'color-filter',collect:true});
   assert.equal(transfer.count,2);
   assert.ok(transfer.idx && transfer.old && transfer.new);
-  for(let i=0;i<2;i++){
-    const luma=lightAt(grad,i);
-    assert.ok(Math.abs(luma-beforeLuma[i])<=.55,'Selective Color Transfer 必须锁定原图相对亮度');
-  }
   const luma0=lightAt(grad,0), luma1=lightAt(grad,1);
   assert.ok(beforeLuma[0]-beforeLuma[1]>25);
-  assert.ok(luma0-luma1>25,'明暗梯度不能被抹平');
+  assert.ok(Math.abs(luma0-linearLight([40,210,60]))<.55,'selected diffuse surface becomes the target paint lightness');
+  assert.ok(Math.abs((luma0-luma1)-(beforeLuma[0]-beforeLuma[1]))<.55,'drawable contrast is preserved');
 
-  // 低饱和目标（白色装甲）也应被染色，同时锁定亮度
   const white=makeData([[230,230,230],[120,120,120]]);
-  const whiteBefore=lightAt(white,0);
   CRR.selectiveColorTransfer(white,2,1,{weights:new Uint8Array([255,255]),count:2},{r:230,g:230,b:230},{r:200,g:16,b:46},{mode:'color-filter'});
-  const whiteAfter=lightAt(white,0);
-  assert.ok(white[0]>white[2]+20,'白色装甲应被染成红色');
-  assert.ok(Math.abs(whiteAfter-whiteBefore)<=.55,'白色装甲改色后仍应保持原亮度');
-  console.log('ColorRangeRecolor unit: Color Range Selection, Restrict To Region, luminance-preserving transfer PASS');
+  assert.ok(white[0]>white[2]+20,'white armor takes the selected red hue');
+  assert.ok(Math.abs(lightAt(white,0)-linearLight([200,16,46]))<.55,'white armor takes the target paint lightness');
+  console.log('ColorRangeRecolor unit: Color Range Selection, Restrict To Region, swatch-anchored transfer PASS');
   await new Promise(r=>server.listen(8766,'127.0.0.1',r));
   const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'msedge', headless:true});
   try {
@@ -423,7 +418,10 @@ const server = http.createServer((req,res) => {
           const s=__paint.state,w=s.recolor.weights,d=s.recolorImage.data;
           const idx=[],step=Math.max(1,Math.floor(w.length/40000));
           for(let p=0;p<w.length && idx.length<400;p+=step) if(w[p]) idx.push(p);
-          return {idx,rgb:idx.map(p=>Array.from(d.subarray(p*4,p*4+3)))};
+          const ref=ColorRangeRecolor.toRgb(s.recolor.target), preview=s.recolorPreviewImage.data;
+          return {idx, weights:idx.map(p=>w[p]), reference:[ref.r,ref.g,ref.b],
+            rgb:idx.map(p=>Array.from(d.subarray(p*4,p*4+3))),
+            preview:idx.map(p=>Array.from(preview.subarray(p*4,p*4+3)))};
         });
         assert.ok(samples.idx.length>0);
         await page.evaluate(()=>__paint.recolor.apply());
@@ -433,8 +431,17 @@ const server = http.createServer((req,res) => {
           const d=__paint.state.recolorImage.data;
           return idx.map(p=>Array.from(d.subarray(p*4,p*4+3)));
         },samples.idx);
-        const maxDelta=Math.max(...afterRGB.map((rgb,i)=>Math.abs(linearLight(rgb)-linearLight(samples.rgb[i]))));
-        assert.ok(maxDelta<=.55,'每个滤镜改色像素的亮度误差应限于通道取整（最大 L* 误差 '+maxDelta+'）');
+        assert.deepEqual(afterRGB,samples.preview,'preview and applied pixels agree on the same mask');
+        const shift=linearLight([200,16,46])-linearLight(samples.reference);
+        let interior=0;
+        for(let i=0;i<afterRGB.length;i++){
+          const goal=linearLight(samples.rgb[i])+shift;
+          if(samples.weights[i]===255 && goal>4.5 && goal<95.5){
+            interior++;
+            assert.ok(Math.abs(linearLight(afterRGB[i])-goal)<=.55,'full coverage takes swatch lightness plus photo relief');
+          }
+        }
+        assert.ok(interior>0,'the live fixture covers the drawable lightness span');
         await page.evaluate(()=>__paint.undo());
         const restored=await page.evaluate(({x,y})=>__paint.recolorPixel(x,y),probe);
         assert.deepEqual(restored,oldPixel,'撤销应恢复选择性改色');

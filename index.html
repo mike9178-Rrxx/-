@@ -596,9 +596,9 @@
             <div class="field" id="recolorFilterExposureField" hidden>
               <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
               <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" aria-describedby="recolorFilterLabHint">
-              <p class="hint" id="recolorFilterLabHint">整体移动感知明度。提亮会更柔和；到达纯黑或纯白时，极端细节可能减少。</p>
+              <p class="hint" id="recolorFilterLabHint">以目标漆的明暗为基准调节。接近纯黑或纯白时，实际能移动的明暗有限。</p>
             </div>
-            <p class="hint" id="recolorFilterHint" hidden>深色漆在滤镜模式下会比实物显得亮，因为明暗用的是原照片。拉低明暗可以接近深色漆的实物亮度，刻线和阴影不会丢。</p>
+            <p class="hint" id="recolorFilterHint" hidden>0% 就会用上目标漆的深色；原照片仍决定零件哪里亮、哪里暗。</p>
             <label for="recolorEdgeExpand">边缘补选（处理像素）</label>
             <select id="recolorEdgeExpand"><option value="0">原范围</option><option value="1">补 1 像素</option><option value="2" selected>补 2 像素</option><option value="3">补 3 像素</option><option value="4">补 4 像素</option><option value="5">补 5 像素</option></select>
             <div class="field">

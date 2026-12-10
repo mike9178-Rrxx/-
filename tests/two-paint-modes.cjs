@@ -116,12 +116,13 @@ async function verifyImport(browser, errors, scenario, expected, sample) {
         const prior = (await fresh(browser, baseline, errors, page => paint(page, mode, exposure))).pixels;
         assert.equal(pixels.mask, prior.mask, mode + '/' + exposure + ' keeps the same selection');
         assert.equal(pixels.source, prior.source, 'same input photo');
-        if (mode === 'color-filter' && !exposure) assert.deepEqual(pixels, prior, 'filter zero stays byte exact');
+        if (mode === 'paint') assert.deepEqual(pixels, prior, 'photo-paint rendering stays byte exact');
+        if (mode === 'color-filter' && !exposure) assert.notEqual(pixels.applied,prior.applied,'the new zero takes the swatch lightness');
       }
       renders.push(pixels.applied);
     }
     assert.equal(new Set(renders).size, modes.length, 'both modes work and filter exposure changes the pixels');
     assert.deepEqual(errors, []);
-    console.log('File browser: exactly two modes, distinct filter exposure renders' + (baseline ? ', same baseline mask and byte-exact 0% filter.' : '.'));
+    console.log('File browser: exactly two modes, distinct filter exposure renders' + (baseline ? ', same baseline mask and byte-exact paint.' : '.'));
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

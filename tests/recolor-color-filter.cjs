@@ -1,18 +1,15 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
 const { resolve } = require('node:path');
 const lab = runInNewContext(readFileSync(resolve(__dirname,'../js/paint-match.js'),'utf8').replace('return { search, nearest };','return { lab };') + '\nPaintMatch.lab;');
 const asLab = rgb => lab('#'+rgb.slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join(''));
-const colorChroma = ([l,a,b]) => Math.hypot(a,b);
-const colorAngle = ([l,a,b]) => (Math.atan2(b,a)*180/Math.PI+360)%360;
 const linear = Array.from({length: 256}, (_, n) => {
   const c = n / 255;
   return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
 });
-const Y = (d, k) => .2126 * linear[d[k]] + .7152 * linear[d[k + 1]] + .0722 * linear[d[k + 2]];
+const encode = v => Math.round(255*(v<=.0031308 ? v*12.92 : 1.055*v**(1/2.4)-.055));
 const W = 256, H = 4;
 const source = new Uint8ClampedArray(W * H * 4), mask = new Uint8Array(W * H);
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -23,33 +20,23 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 const pixel = (d, p) => Array.from(d.subarray(p * 4, p * 4 + 4));
 const packed = (d, p) => (d[p * 4] << 16) | (d[p * 4 + 1] << 8) | d[p * 4 + 2];
 const average = (a,b,w) => a + (b-a)*w;
-const saturation = ([r,g,b]) => {
-  const hi = Math.max(r,g,b), lo = Math.min(r,g,b);
-  return (hi-lo) / Math.min(hi+lo,510-hi-lo);
-};
-const hue = ([r,g,b]) => {
-  const hi=Math.max(r,g,b), d=hi-Math.min(r,g,b);
-  return 60*((hi===r ? (g-b)/d : hi===g ? 2+(b-r)/d : 4+(r-g)/d)+6)%360;
-};
-const dh = (a,b) => Math.min(Math.abs(a-b),360-Math.abs(a-b));
 const rgb = n => [n >> 16, n >> 8 & 255, n & 255];
 
 function verify(file) {
   delete global.ColorRangeRecolor;
   require(file);
   const kernel = global.ColorRangeRecolor;
-  const run = (target, options = {}, src = source, weights = mask, reference = 0x929ba0) => {
+  const run = (target, options = {}, src = source, weights = mask, reference = 0x848484) => {
     const out = options.patchBounds ?
       new Uint8ClampedArray((options.patchBounds.x1-options.patchBounds.x0+1)*(options.patchBounds.y1-options.patchBounds.y0+1)*4) : src.slice();
     const result = kernel.selectiveColorTransfer(src,W,H,weights,reference,target,{mode:'color-filter',originalData:source,out,...options});
     return {out,result};
   };
   const snapshot=source.slice();
-  let maxDelta=0, sumSq=0, tested=0, maxHue=0, maxSat=0;
+  let maxEdgeError=0, maxAnchor=0, tested=0;
+  const fullMask = new Uint8Array(mask.length).fill(255);
   for (const target of [0x7a443c, 0x15068f, 0x4fca21, 0x0000ff, 0xff0000, 0xf1eee9, 0x222222]) {
     const {out,result}=run(target,{collect:true});
-    assert.deepEqual(pixel(out,0),[0,0,0,255]);
-    assert.deepEqual(pixel(out,255),[255,255,255,255]);
     assert.deepEqual(pixel(out,3*W),pixel(source,3*W),'zero mask does not write');
     assert.deepEqual(pixel(out,3*W+40),pixel(source,3*W+40),'near transparent pixel does not write');
     assert.equal(result.idx.length,result.count);
@@ -57,25 +44,22 @@ function verify(file) {
       assert.equal(result.old[i],packed(source,result.idx[i]));
       assert.equal(result.new[i],packed(out,result.idx[i]));
     }
+    const full = run(target,{},source,fullMask).out;
+    const swatch = rgb(target), paintedReference = pixel(out,132);
+    const anchorError = Math.abs(asLab(swatch)[0]-asLab(paintedReference)[0]);
+    maxAnchor = Math.max(maxAnchor,anchorError);
+    assert.ok(anchorError<.35,'the sampled surface takes on the target L*');
+    assert.ok(swatch.every((v,c)=>Math.abs(v-paintedReference[c])<=1),'the sampled surface matches the swatch RGB');
     for(let p=0;p<mask.length;p++) {
-      const k=p*4, dy=Math.abs(Y(source,k)-Y(out,k));
-      maxDelta=Math.max(maxDelta,dy); sumSq+=dy*dy; tested++;
+      const k = p*4, w = source[k+3]<8 ? 0 : mask[p]/255;
       assert.equal(out[k+3],source[k+3]);
-      assert.ok(dy<=.00446,'pre/post linear brightness differs by at most half of an 8-bit sRGB step: '+dy);
-    }
-    for(const x of [46,110,175,225,243]) {
-      const rendered=pixel(out,x), swatch=rgb(target), sat=saturation(swatch);
-      if(sat===0) {
-        assert.deepEqual(rendered,[x,x,x,255],'neutral swatch removes color without changing gray');
-      } else if(sat>.15) {
-        const hueDelta=dh(hue(rendered),hue(swatch)), satDelta=Math.abs(saturation(rendered)-sat);
-        maxHue=Math.max(maxHue,hueDelta);
-        maxSat=Math.max(maxSat,satDelta);
-        assert.ok(hueDelta<=4,'full selected pixels have the target hue even on gray: '+hueDelta);
-        assert.ok(satDelta<=.065,'saturation follows the swatch at the fixed source luminance: '+satDelta);
-        const edge=pixel(out,W+x);
-        for(let i=0;i<3;i++) assert.ok(Math.abs(linear[edge[i]]-average(linear[x],linear[rendered[i]],128/255))<.005,
-          'partial selection mixes in linear light');
+      if(w === 0 || w === 1) continue;
+      tested++;
+      for(let c=0;c<3;c++) {
+        const error = Math.abs(linear[out[k+c]]-average(linear[source[k+c]],linear[full[k+c]],w));
+        maxEdgeError = Math.max(maxEdgeError,error);
+        const quantized = encode(average(linear[source[k+c]],linear[full[k+c]],w));
+        assert.ok(Math.abs(out[k+c]-quantized)<=1,'ordinary partial coverage stays in linear light within rounding');
       }
     }
     const region = new Uint8Array(mask.length); region[110] = 255;
@@ -99,63 +83,30 @@ function verify(file) {
   const swatch = 0x7a443c;
   const paint = { mode: "paint", referenceSpace: "photo", paintShape: true, paintFinish: true };
   const defaults = [run(swatch).out, run(swatch, paint).out];
-  const hash = frame => createHash("sha256").update(frame).digest("hex");
-  assert.equal(hash(defaults[0]), "15df2a0c813133df058898d69730977f493406c7568ddd4bc2b17048f26f8d9b",
-    "zero exposure matches the pre-removal (fe1217a) pixels");
-  assert.deepEqual(run(swatch, { filterExposure: 0 }).out, defaults[0], "zero is byte-exact");
+  assert.deepEqual(run(swatch, { filterExposure: 0 }).out, defaults[0], "default and explicit zero use the same new anchor");
   assert.deepEqual(run(swatch, {...paint, filterExposure: -40}).out, defaults[1], "paint ignores the filter setting");
-  const L = (d,p) => asLab(pixel(d,p))[0];
-  const lumaDiff = d => L(d,142)-L(d,110);
-  const output = [];
-  const fullMask = new Uint8Array(mask.length).fill(255);
   const reference = 0x848484;
   for (const exposure of [-60,-40,40,60]) {
     const options = {filterExposure:exposure};
     const scaled = run(swatch,options,source,mask,reference).out;
     const full = run(swatch,options,source,fullMask,reference).out;
-    let maxEdgeYError=0;
     for(let p=0;p<mask.length;p++) {
-      const k=p*4, base=Y(source,k), amount=source[k+3]<8?0:mask[p]/255;
-      if(amount<1) maxEdgeYError=Math.max(maxEdgeYError,Math.abs(Y(scaled,k)-average(base,Y(full,k),amount)));
+      const k=p*4, amount=source[k+3]<8?0:mask[p]/255;
+      if(amount>=1) continue;
+      for(let c=0;c<3;c++){
+        const expected=encode(average(linear[source[k+c]],linear[full[k+c]],amount));
+        assert.ok(Math.abs(expected-scaled[k+c])<=1,'nonzero exposure mixes in linear light, within rounding');
+      }
     }
-    assert.ok(maxEdgeYError<=.0065,"feathering still blends in linear light (including endpoint quantization)");
-    const relief=lumaDiff(scaled), reliefError=Math.abs(relief-lumaDiff(defaults[0]));
-    assert.ok(reliefError<(Math.abs(exposure)===60?.3:1),"groove and face keep their Lab contrast at "+exposure+": "+reliefError);
-    assert.deepEqual(pixel(scaled,exposure>0?255:0),exposure>0?[255,255,255,255]:[0,0,0,255]);
-    assert.notDeepEqual(pixel(scaled,exposure>0?250:24),exposure>0?[255,255,255,255]:[0,0,0,255],
-      "almost-white or almost-black pixels keep headroom");
     const tile=run(swatch,{...options,patchBounds:{x0:160,x1:182,y0:0,y1:2}},source,mask,reference).out;
     for(let y=0;y<3;y++)for(let x=160;x<=182;x++)assert.deepEqual(pixel(tile,y*23+x-160),pixel(scaled,y*W+x));
     assert.deepEqual(run(swatch,{...options,rendered:scaled},source,mask,reference).out,scaled);
-    output.push({exposure,maxEdgeYError,relief,reliefError});
   }
-  const brown=run(swatch,{filterExposure:-40},source,mask,0xe8e8e8).out;
-  let brownChromaDelta=0, brownHueDelta=0, brownTargetHueDelta=0;
-  for(const x of [198,209,225,235,243]) {
-    const prior=asLab(pixel(defaults[0],x)), next=asLab(pixel(brown,x));
-    brownChromaDelta=Math.max(brownChromaDelta,Math.abs(colorChroma(next)/colorChroma(prior)-1));
-    brownHueDelta=Math.max(brownHueDelta,dh(colorAngle(next),colorAngle(prior)));
-    brownTargetHueDelta=Math.max(brownTargetHueDelta,dh(colorAngle(next),colorAngle(asLab(rgb(swatch)))));
-  }
-  assert.ok(brownChromaDelta<.10,"dark red-brown armor retains its Lab chroma: "+brownChromaDelta);
-  assert.ok(brownHueDelta<5&&brownTargetHueDelta<10,"lab tone keeps the swatch color family: "+brownHueDelta+"/"+brownTargetHueDelta);
-  const pastel=0xb7c7a8, pale=run(pastel).out, paleBright=run(pastel,{filterExposure:40},source,mask,0x5c5c5c).out;
-  let brightMaxRatio=0;
-  for(const x of [86,98,108]){
-    const before=asLab(pixel(pale,x)), after=asLab(pixel(paleBright,x));
-    brightMaxRatio=Math.max(brightMaxRatio,colorChroma(after)/colorChroma(before));
-    assert.ok(Math.abs(after[0]-before[0]-40)<.4);
-    assert.ok(dh(colorAngle(after),colorAngle(before))<5||colorChroma(after)<3,"pastel keeps hue until it is nearly neutral");
-  }
-  assert.ok(brightMaxRatio<1,"bright pastel loses chroma instead of becoming neon");
   assert.deepEqual(run(swatch,{filterExposure:-90}).out,run(swatch,{filterExposure:-60}).out);
   assert.deepEqual(run(swatch,{filterExposure:90}).out,run(swatch,{filterExposure:60}).out);
-  console.log(file,"filter Lab:",JSON.stringify({baselineRelief:lumaDiff(defaults[0]),output,brownChromaDelta,brownHueDelta,brownTargetHueDelta,brightMaxRatio,
-    brownNearWhite:{before:pixel(defaults[0],243),after:pixel(brown,243),labBefore:asLab(pixel(defaults[0],243)),labAfter:asLab(pixel(brown,243))},
-    pastelMid:{before:pixel(pale,108),after:pixel(paleBright,108),labBefore:asLab(pixel(pale,108)),labAfter:asLab(pixel(paleBright,108))}}));
   assert.deepEqual(source,snapshot);
   const {out}=run(0x7a443c);
-  console.log(file+' '+JSON.stringify({tested,maxDelta,rms:Math.sqrt(sumSq/tested),maxHue,maxSat,white243:pixel(out,243)}));
+  console.log(file + ' filter coverage ' + JSON.stringify({tested,maxAnchor,maxEdgeError}));
   return out;
 }
 

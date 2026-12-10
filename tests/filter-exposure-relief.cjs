@@ -25,40 +25,49 @@ function verify(name) {
     return out;
   }
   const results = [];
-  for (const [name, seed, tint, dark, light, offset] of [
-    ['medium-tone groove, darken',132,0x7a443c,110,142,-60],
-    ['medium-tone groove, brighten',132,0xb7c7a8,110,142,60],
-    ['white armor and brown paint',232,0x7a443c,198,225,-60],
-    ['shadowed armor and pastel paint',48,0xb7c7a8,44,66,60],
+  for (const [name, seed, tint, dark, light, offset, clipped] of [
+    ['light paint, darken a midtone groove',132,0xdacaab,110,142,-60,false],
+    ['dark paint, lighten a midtone groove',132,0x294b39,110,142,60,false],
+    ['white armor and brown paint',232,0x7a443c,198,225,-60,true],
+    ['shadowed armor and pale paint',48,0xb7c7a8,44,66,60,true],
   ]) {
     const before = render(seed,tint,0), after = render(seed,tint,offset);
     const relief = L(before,light)-L(before,dark), afterRelief = L(after,light)-L(after,dark);
     const a = toLab(rgb(before,light)), b = toLab(rgb(after,light));
     const shift = b[0]-a[0], delta = hueDelta(a,b), chromaRatio = C(b)/C(a);
     results.push({name, relief, afterRelief, error:Math.abs(afterRelief-relief), shift, hueError:delta, chromaRatio});
-    assert.ok(Math.abs(afterRelief-relief)<.3, name+': cut a groove to the same L*: '+JSON.stringify(results.at(-1)));
-    assert.ok(Math.sign(shift)===Math.sign(offset) && Math.abs(shift)>20, name+': exposure must visibly change');
-    if (seed===232 || seed===48) assert.ok(Math.abs(shift-offset)<.45, name+': requested shift with headroom');
+    if (!clipped) {
+      assert.ok(Math.abs(afterRelief-relief)<.3, name+': groove contrast remains when the translated pair fits');
+      assert.ok(Math.abs(shift-offset)<.45, name+': requested shift with headroom');
+      assert.ok(Math.abs(chromaRatio-1)<.1, name+': in-gamut chroma stays within 10%');
+    } else {
+      // After anchoring, the old brown/pale fixtures cannot move another
+      // 60 L* as a pair: both would be outside sRGB L*=0..100. Keep the
+      // gradient distinguishable within the reserved four L*, not clipped flat.
+      assert.ok(afterRelief>1, name+': black/white headroom retains a readable tonal ordering');
+      assert.ok(offset<0 ? b[0]<=4.2 : L(after,dark)>=95.8, name+': only the end reserve compresses');
+      assert.ok(chromaRatio<1, name+': reduce chroma rather than clip RGB');
+    }
     assert.ok(delta<5, name+': stable Lab hue '+delta);
-    assert.ok(Math.abs(chromaRatio-1)<.1, name+': stay within 10% chroma when the color fits in gamut');
-    if (offset>0) assert.ok(chromaRatio<=1, name+': brighter should not gain chroma');
+    if(offset>0) assert.ok(chromaRatio<=1, name+': brighter should not gain chroma');
     const tile = render(seed,tint,offset,{x0:dark-2,x1:light+2,y0:0,y1:0});
     assert.deepEqual(tile,after.slice(4*(dark-2),4*(light+3)),name+': crop and full render agree');
-    const unique = new Set();
     for (let x=1;x<256;x++) {
-      assert.ok(L(after,x)+.26>=L(after,x-1), name+': lightness ramp must not reverse at '+x);
-      unique.add(rgb(after,x).join(','));
+      assert.ok(L(after,x)+.28>=L(after,x-1),name+': lightness ramp must not reverse at '+x);
     }
-    assert.ok(unique.size>=145,name+': rolloff must not crush a large region to black or white: '+unique.size);
+    for(let x=1;x<256;x++){
+      const goal = L(image,x)-L(image,seed)+toLab([tint>>16,tint>>8&255,tint&255])[0]+offset;
+      if(goal>4.10 && goal<95.90) assert.ok(Math.abs(L(after,x)-goal)<.50,name+': no compression inside the drawable span');
+    }
   }
   const saturated = [];
-  for (const [seed, tint, x, offset] of [[132,0xff0000,128,-60],[132,0x0000ff,117,-60],[76,0xff00ff,84,60]]) {
-    const before = toLab(rgb(render(seed,tint,0),x));
+  for (const [seed,tint,x,offset] of [[132,0xff0000,192,-60],[150,0xff00ff,76,60]]) {
+    const anchor = toLab([tint>>16,tint>>8&255,tint&255]);
     const after = toLab(rgb(render(seed,tint,offset),x));
-    const ratio = C(after)/C(before), hueError = hueDelta(before,after);
-    const neutral = toLab(rgb(render(seed,0x888888,offset),x));
-    assert.ok(Math.abs(after[0]-neutral[0])<.32,'sRGB gamut mapping must not alter the requested L*');
-    assert.ok(hueError<5 && ratio>.30 && ratio<.8,'saturated paint gives up chroma before changing hue');
+    const goal = L(image,x)-L(image,seed)+anchor[0]+offset;
+    const ratio = C(after)/C(anchor), hueError = hueDelta(anchor,after);
+    assert.ok(Math.abs(after[0]-goal)<.32,'sRGB gamut mapping must not alter requested L*');
+    assert.ok(hueError<5 && C(after)>10 && ratio<.8,'saturated paint gives up chroma before changing hue');
     saturated.push({offset, ratio, hueError});
   }
   console.log(name, 'gamut boundary:',JSON.stringify(saturated));

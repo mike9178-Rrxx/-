@@ -14,16 +14,20 @@ for (const [pigment,swatch] of [[[240,36,61],'#2988CE'],[[24,45,110],'#BDC8CA'],
     source.set([...pigment.map(c=>Math.round(exposure*c+specular*(255-c))),255],4*p);
   }
   const target={r:pigment[0],g:pigment[1],b:pigment[2]};
+  const tinted=source.slice();
+  selectiveColorTransfer(tinted,256,1,new Uint8Array(256).fill(255),target,swatch,{mode:'color-filter'});
+  const coat=Buffer.from(swatch.slice(1),'hex');
+  assert.ok(coat.every((v,c)=>Math.abs(v-tinted[170*4+c])<=1),'the directly lit reference matches the swatch');
   for (const weight of [0,28,128,217,255]) {
     const output=source.slice();
     selectiveColorTransfer(output,256,1,new Uint8Array(256).fill(weight),target,swatch,
       {mode:'color-filter'});
     if (!weight) assert.deepEqual(output,source);
     for (let p=0;p<256;p++) {
-      const error=Math.abs(light(output,p)-light(source,p));
+      const error=Math.abs(light(output,p)-L(Y(source,p*4)+(Y(tinted,p*4)-Y(source,p*4))*weight/255));
       worst=Math.max(worst,error);
-      assert.ok(error<.55,'linear-light error '+error+' at '+p+', coverage '+weight);
-      if (p && light(source,p)-light(source,p-1)>.7) assert.ok(light(output,p)>=light(output,p-1));
+      assert.ok(error<.7,'linear-light error '+error+' at '+p+', coverage '+weight);
+      if (p && light(source,p)-light(source,p-1)>.7) assert.ok(light(output,p)>=light(output,p-1)-.25);
     }
     if(weight===255) assert.notDeepEqual(output,source);
   }

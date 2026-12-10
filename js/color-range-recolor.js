@@ -7528,24 +7528,10 @@
     );
   }
 
-  // Filter recolor is independent of photo paint.
-  // Build the swatch H/S trajectory once; only its lightness changes.
+  // Filter recolor is independent of photo paint. Cache a lightness lookup
+  // for the selected reference and swatch, shared by every tile in the fill.
   const filterToneSteps = 512;
-  let filterSwatchCache;
-  function filterSwatchTones(swatch, hsl) {
-    if (filterSwatchCache?.swatch === swatch) return filterSwatchCache;
-    const stride = 4, tones = new Float64Array((filterToneSteps + 1) * stride);
-    for (let i = 0; i <= filterToneSteps; i++) {
-      const l = i / filterToneSteps, q = l < .5 ? l*(1+hsl.s) : l+hsl.s-l*hsl.s, p = 2*l-q;
-      const k = i * stride;
-      const r = decodeSrgb(255*hueChannel(p,q,hsl.h+1/3));
-      const g = decodeSrgb(255*hueChannel(p,q,hsl.h));
-      const b = decodeSrgb(255*hueChannel(p,q,hsl.h-1/3));
-      tones[k] = .2126*r + .7152*g + .0722*b;
-      tones[k+1] = r; tones[k+2] = g; tones[k+3] = b;
-    }
-    return filterSwatchCache = { swatch, tones, bins: filterToneBins(tones) };
-  }
+  let filterToneCache;
 
   function filterToneBins(tones) {
     // A luminance index avoids a per-pixel binary search for either table.
@@ -7603,66 +7589,67 @@
     return rgb.map(channel => clamp(channel,0,1));
   }
 
-  function filterLightCurve(offset, sourceLight) {
-    // Protect the range near the picked paint (including its nearby recesses).
-    // An exact translation cannot survive beyond [0,100]; reserve a monotone
-    // toe/shoulder there instead of mapping multiple tones to black or white.
-    const darker = offset < 0;
-    const knee = darker ? clamp(sourceLight - 16, 15, 96) : clamp(sourceLight + 10, 4, 85);
-    const room = darker ? knee : 100-knee;
-    const limit = room - Math.min(5, .22*room);
-    const requested = Math.abs(offset);
-    const start = limit - 6;
-    const beyond = Math.max(0, requested - start);
-    const shift = beyond ? start + 6*beyond/(6+beyond) : requested;
-    return light => {
-      if (darker) return light < knee ? light*(1-shift/knee) : light-shift;
-      return light > knee ? light + shift*(100-light)/(100-knee) : light+shift;
-    };
+  function filterEdgeFraction(light, limit, sourceLight) {
+    const linear = light/limit;
+    // In the reserved four points, spend more codes around the sampled
+    // surface. Otherwise a nearly white part darkened beyond black loses
+    // even tiny grooves to 8-bit rounding, although the curve has no plateau.
+    const first = Math.max(0,sourceLight-8);
+    const last = Math.min(100,limit,sourceLight+8);
+    const width = last-first;
+    if (width <= 0) return linear;
+    const emphasis = .75*Math.min(1,width/12);
+    return linear + emphasis*(clamp((light-first)/width,0,1)-linear);
   }
 
-  function filterExposureTones(swatch, offset, sourceLight) {
-    if (!offset) return swatch; // 0% retains the previous renderer byte for byte.
-    if (swatch.exposure?.offset !== offset) swatch.exposure = { offset, shapes: new Map() };
-    const shapes = swatch.exposure.shapes;
-    if (shapes.has(sourceLight)) return shapes.get(sourceLight);
-    const mapLight = filterLightCurve(offset, sourceLight);
-    // Populate at 0.1 L* steps once per slider position, not per pixel.
-    const tones = new Float64Array(1001*4), base = swatch.tones;
+  function filterShiftLight(light, shift, sourceLight) {
+    // Translate in L* units wherever the request fits. Compress only the
+    // reserve at black and white, not the movement of the whole surface.
+    const edge = 4, toe = edge-shift, shoulder = 100-edge-shift;
+    if (light < toe) return edge*filterEdgeFraction(light,toe,sourceLight);
+    if (light > shoulder) return 100-edge*filterEdgeFraction(100-light,100-shoulder,100-sourceLight);
+    return light+shift;
+  }
+
+  function filterExposureTones(swatch, r, g, b, sourceLight, offset) {
+    if (filterToneCache?.swatch === swatch && filterToneCache.sourceLight === sourceLight &&
+        filterToneCache.offset === offset) return filterToneCache;
+    const x = filterLabF((.4124564*r + .3575761*g + .1804375*b)/.95047);
+    const y = filterLabF(.2126729*r + .7151522*g + .0721750*b);
+    const z = filterLabF((.0193339*r + .1191920*g + .9503041*b)/1.08883);
+    const a = 500*(x-y), bStar = 200*(y-z);
+    const swatchLight = 116*y-16;
+    const anchor = swatchLight-sourceLight;
+    // Populate at 0.1 L* steps, not per pixel. Around the picked surface
+    // the original lightness differences ride on top of the paint swatch.
+    const tones = new Float64Array(1001*4);
     for (let i = 0; i <= 1000; i++) {
-      const l = i/10, fy = (l+16)/116, y = filterLabInv(fy);
-      const k = filterToneBracket(y,base,swatch.bins);
-      const t = clamp((y-base[k])/(base[k+4]-base[k]),0,1);
-      const r = base[k+1]+t*(base[k+5]-base[k+1]);
-      const g = base[k+2]+t*(base[k+6]-base[k+2]);
-      const b = base[k+3]+t*(base[k+7]-base[k+3]);
-      const x = filterLabF((.4124564*r + .3575761*g + .1804375*b)/.95047);
-      const ly = filterLabF(.2126729*r + .7151522*g + .0721750*b);
-      const z = filterLabF((.0193339*r + .1191920*g + .9503041*b)/1.08883);
-      const next = mapLight(l);
-      // Brightening fades toward neutral. For either sign filterLabShade
-      // reduces any further out-of-gamut chroma at fixed L* and hue.
-      const scale = offset > 0 && l < 100 ? 1 - .08*(next-l)/(100-l) : 1;
-      const rgb = filterLabShade(next,500*(x-ly),200*(ly-z),scale);
-      tones.set([y,...rgb],i*4);
+      const light = i/10, base = filterShiftLight(light,anchor,sourceLight);
+      const next = filterShiftLight(light,anchor+offset,sourceLight);
+      // Brightening cannot add chroma. For either direction, only reduce it
+      // further when needed to stay in sRGB at the same L* and hue.
+      const scale = offset > 0 && base < 100 ? 1-.08*(next-base)/(100-base) : 1;
+      const rgb = filterLabShade(next,a,bStar,scale);
+      tones.set([filterLabInv((light+16)/116),...rgb],i*4);
     }
-    const result = { tones, bins: filterToneBins(tones) };
-    shapes.set(sourceLight,result);
-    return result;
+    return filterToneCache = {swatch, sourceLight, offset, tones, bins:filterToneBins(tones)};
   }
 
   // Stage 3 (optional): mix selection/detail coverage in linear light, not
   // display RGB. Soft edges transition from the original to the chosen L*.
   // Stage 1 (the selection) lives in the normal transfer loop above this call.
-  function filterComposite(src, k, { tones, bins }, weight) {
+  function filterComposite(src, k, { tones, bins }, weight, back = k) {
     const r = linearSrgb[src[k]], g = linearSrgb[src[k+1]], b = linearSrgb[src[k+2]];
     const y = .2126*r + .7152*g + .0722*b;
     const i = filterToneBracket(y,tones,bins);
     const t = Math.max(0, Math.min(1,(y-tones[i])/(tones[i+4]-tones[i])));
+    const br = back===k ? r : linearSrgb[src[back]];
+    const bg = back===k ? g : linearSrgb[src[back+1]];
+    const bb = back===k ? b : linearSrgb[src[back+2]];
     return packRGB(
-      Math.round(encodeSrgb(r+weight*(tones[i+1]+t*(tones[i+5]-tones[i+1])-r))),
-      Math.round(encodeSrgb(g+weight*(tones[i+2]+t*(tones[i+6]-tones[i+2])-g))),
-      Math.round(encodeSrgb(b+weight*(tones[i+3]+t*(tones[i+7]-tones[i+3])-b)))
+      Math.round(encodeSrgb(br+weight*(tones[i+1]+t*(tones[i+5]-tones[i+1])-br))),
+      Math.round(encodeSrgb(bg+weight*(tones[i+2]+t*(tones[i+6]-tones[i+2])-bg))),
+      Math.round(encodeSrgb(bb+weight*(tones[i+3]+t*(tones[i+7]-tones[i+3])-bb)))
     );
   }
 
@@ -7729,6 +7716,7 @@
     const paint = opts.mode === 'paint';
     const filter = !paint;
     const photo = paint && opts.referenceSpace === 'photo';
+    const filterPhoto = filter && opts.referenceSpace === 'photo';
     const finish = photo && opts.paintFinish === true;
     const shape = finish && opts.paintShape === true;
     const paintSurface = finish && pixelReader(selection.surfaceWeights || weights);
@@ -7750,7 +7738,7 @@
     // Photo edges read neighbouring pixels. Direct in-place callers may use
     // the destination itself as the original image.
     const aliasesOutput = basis === dest || basis.buffer && basis.buffer === dest.buffer;
-    const original = photo && aliasesOutput && !opts.rendered ? new Uint8ClampedArray(basis) : basis;
+    const original = (photo || filterPhoto) && aliasesOutput && !opts.rendered ? new Uint8ClampedArray(basis) : basis;
     // A recalled part replaces its paint on the photograph. The formal layer still
     // supplies unchanged pixels and the exact undo colours, including other parts.
     const replacePart = photo && opts.replacePhotoPaint;
@@ -7767,13 +7755,14 @@
     const swatchTone = darkCoatStrength ? encodeSrgb(paintY) : 0;
     const paintR = linearSrgb[replaceRgb.r], paintG = linearSrgb[replaceRgb.g], paintB = linearSrgb[replaceRgb.b];
     const chromaRoom = Math.max(paintR, paintG, paintB) - paintY;
-    const replaceHsl = rgbToHsl(replaceRgb.r, replaceRgb.g, replaceRgb.b, { h: 0, s: 0, l: 0 });
-
     const filterExposure = Number.isFinite(opts.filterExposure) ? clamp(opts.filterExposure,-60,60) : 0;
     const filterTones = filter && !opts.rendered && filterExposureTones(
-      filterSwatchTones(packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),replaceHsl),filterExposure,
-      filterExposure && Math.round(116*filterLabF(paintLuminance(targetRgb.r, targetRgb.g, targetRgb.b))-16));
+      packRGB(replaceRgb.r, replaceRgb.g, replaceRgb.b),paintR,paintG,paintB,
+      116*filterLabF(paintLuminance(targetRgb.r, targetRgb.g, targetRgb.b))-16,filterExposure);
     const filterDetail = filter && (Number.isFinite(opts.filterDetailWeight) ? clamp(opts.filterDetailWeight,0,1) : 1);
+    const filterSupport = filterTones && filterDetail === 1 && filterPhoto &&
+      pixelReader(selection.surfaceWeights || weights);
+    const filterMatte = filterSupport && { back:-1 };
 
     const collect = !!opts.collect;
     const groups = opts.affectedFaces, faces = opts.faceIds;
@@ -7814,7 +7803,13 @@
         if (opts.rendered) {
           nr = opts.rendered[k]; ng = opts.rendered[k + 1]; nb = opts.rendered[k + 2];
         } else if (filter) {
-          const pixel = filterComposite(original,k,filterTones,transferW*filterDetail);
+          // A stronger dark coat must not leave the original bright pigment
+          // in a verified photo edge. Reuse its existing coverage and the two
+          // measured flanks; an ordinary fractional brush keeps its underlay.
+          const front = filterMatte && wi < 255
+            ? 4*photoEdgeForeground(original,W,H,p,wi,opts.regionMask,filterSupport,filterMatte) : k;
+          const pixel = filterComposite(original,front,filterTones,transferW*filterDetail,
+            front === k ? k : filterMatte.back);
           nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
         } else {
           const r = original[k], g = original[k + 1], b = original[k + 2];
