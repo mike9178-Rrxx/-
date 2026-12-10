@@ -1050,6 +1050,65 @@
       };
     }
 
+    // A reflection can tint a narrow silhouette even when both bulk materials
+    // are nearly neutral. Estimate coverage from the normal light gradient;
+    // require the inferred tint and both flanks to repeat along the contour.
+    function recoverReflectedFringe(ray, a, b, strip, seed) {
+      const width = strip.length, anchor = ray(0), contrast = Y(a) - Y(b);
+      if (width > Math.min(2, mixedDepth) || coreAt(anchor) < 224 || coreAt(ray(-1)) < 224 ||
+          !samePaint(seed, a, true) || chroma(a) > .13 || chroma(b) > .10 || contrast < .38) return;
+      const end = width + 1;
+      // A short dark trough between two painted surfaces is not an exterior.
+      for (let d = end; d <= end + 2; d++) {
+        const q = ray(d);
+        if (!visible(q) || coreAt(q) || maxDelta(rgb(q), b) > 7/255) return;
+      }
+      const axis = a.map((v,k) => v - b[k]);
+      const power = axis.reduce((sum,v) => sum + v*v, 0);
+      const colors = strip.map(rgb), weights = [];
+      function permitted(q, i) {
+        if (mayMix(q)) return true;
+        if (!i || !visible(q) || !opts.opticalEdgeIndex) return false;
+        const index = opts.opticalEdgeIndex(q);
+        if (index < 0) return false;
+        // The background model must independently resolve this outer sample
+        // against the preceding colored rim and the same measured exterior.
+        const donor = opts.photoBackground.edgeAnchors[index];
+        if (!mayMix(donor) || maxDelta(rgb(donor), colors[i-1]) > 8/255) return false;
+        const amount = opts.photoBackground.edgeWeights[index] / 255, ref = rgb(donor);
+        return rgb(q).every((v,k) => Math.abs(v - b[k] - amount*(ref[k]-b[k])) <= 5/255);
+      }
+      let foreground, previous = 1;
+      for (let i = 0; i < width; i++) {
+        const q = strip[i], c = colors[i];
+        const t = c.reduce((sum,v,k) => sum + (v-b[k])*axis[k], 0) / power;
+        if (!permitted(q, i) || conflicts(q, anchor) || t < (i ? .25 : .55) || t > .94 || t > previous - .09) return;
+        if (!i) {
+          foreground = c.map((v,k) => b[k] + (v - b[k]) / t);
+          if (foreground.some(v => v < -1/255 || v > 1+1/255) ||
+              maxDelta(foreground, a) > Math.min(34/255, contrast * .19) || chroma(foreground) > .15) return;
+        } else if (c.some((v,k) => Math.abs(v - b[k] - t * (foreground[k] - b[k])) > 6/255)) return;
+        previous = t;
+        weights.push(Math.round(t * 255));
+      }
+      function matchingProfile(side, shift) {
+        const inner = ray(shift, side), outer = ray(end + shift, side);
+        if (!visible(inner) || coreAt(inner) < 224 || maxDelta(rgb(inner), a) > 12/255 ||
+            !visible(outer) || coreAt(outer) || maxDelta(rgb(outer), b) > 8/255) return false;
+        return colors.every((c, i) => {
+          const q = ray(shift + i + 1, side);
+          return permitted(q, i) && !coreAt(q) && maxDelta(rgb(q), c) <= 12/255;
+        });
+      }
+      for (const side of [-1,1]) {
+        const followsEdge = [0,-1,1].some(shift => matchingProfile(side, shift) &&
+          [0,-1,1].some(next => matchingProfile(2*side, shift+next)));
+        if (!followsEdge) return;
+      }
+      for (let i = 0; i < width; i++) if (!weightAt(strip[i])) writeEdge(strip[i], anchor, weights[i]);
+    }
+
+
     // Find the first real exterior colour, not an arbitrary point on a ramp.
     // It is either a stable flat neighbour or the dark centre of a groove.
     // Look ahead even at 2px so the inferred weights do not change with the menu setting.
@@ -1101,7 +1160,13 @@
         let previous = 1;
         for (let i = 0; i < strip.length; i++) {
           const t = amount(rgb(strip[i]));
-          if (!t || t > previous - .025) return;
+          if (!t) {
+            if (opts.preciseSelection === true && opts.contourSnap !== false && flat && origin === 0 && !separateComponents) {
+              recoverReflectedFringe(ray, a, b, strip, seed);
+            }
+            return;
+          }
+          if (t > previous - .025) return;
           previous = t;
           weights.push(Math.round(255 * t));
         }
@@ -6816,7 +6881,7 @@
   // pick that produced the mask. Return the pixel itself if its two flanks
   // do not supply evidence for that mixture.
   const matteDirections = [[1,0],[0,1],[1,1],[1,-1]];
-  function photoEdgeForeground(src, W, H, p, weight, region, contourSupport, matte) {
+  function photoEdgeForeground(src, W, H, p, weight, region, contourSupport, matte, continued) {
     const x=p%W, y=Math.floor(p/W), k=p*4, w=weight/255;
     let foreground=p, background=-1, best=Infinity, bevel=p, bevelBackground=-1, bestBevel=Infinity;
     const distance=(i,j)=>Math.max(Math.abs(src[i]-src[j]),Math.abs(src[i+1]-src[j+1]),Math.abs(src[i+2]-src[j+2]));
@@ -6851,8 +6916,25 @@
           if (contourSupport && contourSupport(f/4) - contourSupport(back/4) < 128) continue;
           let error=0;
           for(let c=0;c<3;c++) error=Math.max(error,Math.abs(src[k+c]-src[back+c]-w*(src[f+c]-src[back+c])));
-          if(error>1.5+span*.035) continue;
           const score=error+.34*rough+.20*(a+b);
+          if (continued) {
+            if (span < 36 || error > Math.min(20, 2 + span*.12) ||
+                contourSupport(f/4) < 224 || contourSupport(back/4) > 32) continue;
+            const fx=f/4%W, fy=f/(4*W)|0, bx=back/4%W, by=back/(4*W)|0;
+            const tolerance=Math.max(15, span*.16);
+            let alignment=1;
+            for (const {front,back:outside} of continued) {
+              const nx=front/4%W-outside/4%W, ny=(front/(4*W)|0)-(outside/(4*W)|0);
+              if (distance(front,f)>tolerance || distance(outside,back)>tolerance) { alignment=0; break; }
+              alignment=Math.min(alignment,((fx-bx)*nx+(fy-by)*ny)/(Math.hypot(fx-bx,fy-by)*Math.hypot(nx,ny)));
+            }
+            const continuedScore=score+(1-alignment)*span*.22;
+            if (alignment>.45 && continuedScore<best) {
+              best=continuedScore; foreground=f/4; background=back;
+            }
+            continue;
+          }
+          if(error>1.5+span*.035) continue;
           if(rough<=3+span*.12) {
             if(score<best) { best=score; foreground=f/4; background=back; }
           } else if (span>=64 && score<bestBevel) {
@@ -6880,7 +6962,7 @@
         }
       }
     }
-    if (foreground === p && bevel === p && Math.abs(weight - 127.5) > 2) {
+    if (!continued && foreground === p && bevel === p && Math.abs(weight - 127.5) > 2) {
       for (const [dx, dy] of cardinalDirections) {
         const step = dx + dy * W, front = p - step;
         if (pigmentContourWeight(src, W, H, p, dx, dy, region) !== weight) continue;
@@ -6891,6 +6973,76 @@
     }
     if (matte) matte.back = foreground===p ? bevelBackground : background;
     return foreground===p ? bevel : foreground;
+  }
+
+  // A reflected silhouette can have the right fractional coverage even
+  // when the source contains a small cast rather than a strict RGB mixture.
+  // Start with the automatic edge sample; no manual fractional brush can
+  // create this evidence. Fit the real flanks again before using its matte.
+  function reflectedPhotoMatte(src,W,H,p,weight,region,support,edge,matte) {
+    if (!edge || edge>>>24!==weight || weight<64 || weight>240 || !support || support(p)!==weight) return p;
+    const anchor=edge&0xffffff, x=p%W, y=p/W|0, k=4*p, mix=weight/255;
+    const variation=q=>Math.max(src[q],src[q+1],src[q+2])-Math.min(src[q],src[q+1],src[q+2]);
+    const red=anchor>>>16, green=anchor>>>8&255, blue=anchor&255;
+    if (Math.max(red,green,blue)-Math.min(red,green,blue)>33) return p;
+    const index=(x,y)=>x>=0 && x<W && y>=0 && y<H ? y*W+x : -1;
+    const visible=q=>q>=0 && src[4*q+3]>=8 && (!region || region[q]);
+    const distance=(a,b)=>Math.max(Math.abs(src[a]-src[b]),Math.abs(src[a+1]-src[b+1]),Math.abs(src[a+2]-src[b+2]));
+    let best=Infinity, foreground=p;
+    for (const [dx,dy] of cardinalDirections) {
+      const along=(d,t=0)=>index(x+dx*d-dy*t,y+dy*d+dx*t);
+      for (let a=1;a<=2;a++) for (let b=1;b<=2;b++) {
+        const f=along(-a), back=along(b), far=along(b+1);
+        if (!visible(f) || !visible(back) || !visible(far) || support(f)<224 || support(back)>32 || support(far)>32) continue;
+        const i=4*f, j=4*back;
+        if (variation(j)>25 || distance(j,4*far)>8 || variation(i)>33 ||
+            Math.max(Math.abs(src[i]-red),Math.abs(src[i+1]-green),Math.abs(src[i+2]-blue))>14) continue;
+        const dr=src[i]-src[j], dg=src[i+1]-src[j+1], db=src[i+2]-src[j+2];
+        if (.299*dr+.587*dg+.114*db<96) continue;
+        const delta=[src[k]-src[j],src[k+1]-src[j+1],src[k+2]-src[j+2]], axis=[dr,dg,db];
+        const fit=(delta[0]*dr+delta[1]*dg+delta[2]*db)/(dr*dr+dg*dg+db*db);
+        if (Math.abs(fit-mix)>.055 || fit<.24 || fit>.95) continue;
+        const inferred=delta.map((v,c)=>src[j+c]+v/fit);
+        if (inferred.some((v,c)=>v<-1 || v>256 || Math.abs(v-src[i+c])>34) ||
+            Math.max(...inferred)-Math.min(...inferred)>39) continue;
+        function side(t,n) {
+          const q=along(n,t), f1=along(n-a,t), b1=along(n+b,t);
+          return visible(q) && visible(f1) && visible(b1) && support(q)>0 &&
+            Math.abs(support(q)-weight)<32 && support(f1)>=224 && support(b1)<=32 &&
+            distance(k,4*q)<=13 && distance(i,4*f1)<=13 && distance(j,4*b1)<=9;
+        }
+        if (![-1,1].every(t=>[0,-1,1].some(n=>side(t,n) && [0,-1,1].some(m=>side(2*t,n+m))))) continue;
+        const score=Math.abs(fit-mix)*32+(a+b)*.25+distance(j,4*far)*.2;
+        if (score<best) { best=score; foreground=f; matte.back=j; }
+      }
+    }
+    return foreground;
+  }
+
+  // A single raster site on a textured contour can miss the strict RGB fit
+  // even though the same matte is confirmed on both sides along the edge.
+  // Falling back to opacity over the original mixture there creates a bright
+  // notch and can reverse the local slope. Only bridge a one-site fit gap.
+  function filterContourForeground(src, W, H, p, weight, region, support, matte) {
+    const first = photoEdgeForeground(src,W,H,p,weight,region,support,matte);
+    if (first !== p || support(p) !== weight || weight < 48 || weight > 247) return first;
+    const x=p%W, y=p/W|0;
+    const neighborMatte = { back:-1 };
+    for (const [dx,dy] of matteDirections) {
+      if (x-Math.abs(dx)<0 || x+Math.abs(dx)>=W || y-Math.abs(dy)<0 || y+Math.abs(dy)>=H) continue;
+      const step=dx+dy*W, a=p-step, b=p+step, wa=support(a), wb=support(b);
+      if (wa<48 || wb<48 || wa>247 || wb>247 || Math.max(Math.abs(wa-weight),Math.abs(wb-weight))>56 ||
+          src[4*a+3]<8 || src[4*b+3]<8 || region && (!region[a] || !region[b])) continue;
+      const left = photoEdgeForeground(src,W,H,a,wa,region,support,neighborMatte);
+      if (left===a) continue;
+      const leftBack=neighborMatte.back;
+      const right = photoEdgeForeground(src,W,H,b,wb,region,support,neighborMatte);
+      if (right===b) continue;
+      const front=photoEdgeForeground(src,W,H,p,weight,region,support,matte,
+        [{front:4*left,back:leftBack},{front:4*right,back:neighborMatte.back}]);
+      if (front!==p) return front;
+    }
+    return p;
   }
 
   function* photoPaintReferences(src, W, H, weights, options) {
@@ -8326,7 +8478,7 @@
     const paintSurface = finish && pixelReader(selection.surfaceWeights || weights);
     const matte = shape ? { back:-1 } : null;
     const lightSteps = finish && !shape && [-1, 1, -W, W];
-    const edgeSamples = paint && selection.edgeSamples;
+    const edgeSamples = selection.edgeSamples;
     const faceReferences = paint && opts.paintReferences && opts.paintReferences.length === weights.length
       ? opts.paintReferences : null;
     const readWeight = pixelReader(weights);
@@ -8410,8 +8562,11 @@
           // A stronger dark coat must not leave the original bright pigment
           // in a verified photo edge. Reuse its existing coverage and the two
           // measured flanks; an ordinary fractional brush keeps its underlay.
-          const front = filterMatte && wi < 255
-            ? 4*photoEdgeForeground(original,W,H,p,wi,opts.regionMask,filterSupport,filterMatte) : k;
+          let front = filterMatte && wi < 255
+            ? 4*filterContourForeground(original,W,H,p,wi,opts.regionMask,filterSupport,filterMatte) : k;
+          if (filterMatte && front===k && wi<255 && readEdge) {
+            front=4*reflectedPhotoMatte(original,W,H,p,wi,opts.regionMask,filterSupport,readEdge(p),filterMatte);
+          }
           const pixel = filterComposite(original,front,filterTones,transferW*filterDetail,
             front === k ? k : filterMatte.back);
           nr = pixel >>> 16; ng = (pixel >>> 8) & 255; nb = pixel & 255;
@@ -8434,8 +8589,11 @@
           const matteWeight = autoMatte ? automatic : priorMatte ? priorWeight : wi;
           const contourSupport = repaired && (autoMatte ? autoWeight : priorMatte ? priorMaterial : null);
           const edgeSupport = contourSupport || (shape && !repaired ? shapeSupport : null);
-          const front = photo && matteWeight < 255 && (!repaired || contourSupport)
+          let front = photo && matteWeight < 255 && (!repaired || contourSupport)
             ? 4*photoEdgeForeground(original, W, H, p, matteWeight, opts.regionMask, edgeSupport, matte) : k;
+          if (shape && !repaired && front===k && wi<255 && readEdge) {
+            front=4*reflectedPhotoMatte(original,W,H,p,wi,opts.regionMask,edgeSupport,readEdge(p),matte);
+          }
           const pr = mixed ? (edge >>> 16) & 255 : photo ? original[front] : r;
           const pg = mixed ? (edge >>> 8) & 255 : photo ? original[front+1] : g;
           const pb = mixed ? edge & 255 : photo ? original[front+2] : b;

@@ -7665,7 +7665,7 @@
       if (!references || cancelled()) return;
     }
     const automatic = recolorPaint?.automatic || recolorPaint;
-    const edgeSamples = mode === 'paint' && peekRecolorField(automatic, 'edgeSamples');
+    const edgeSamples = peekRecolorField(automatic, 'edgeSamples');
     const automaticWeights = mode === 'paint' && S.recolor.editedMask ? peekRecolorField(automatic, 'weights') : undefined;
     return { weights, automatic, references, edgeSamples, automaticWeights };
   }
@@ -7976,8 +7976,8 @@
       return;
     }
     const usePreview = confirmedPreview || (previewFrame?.version === recolorImageVersion && previewFrame.weights?.deref() === weights &&
+      previewFrame.hasEdges === !!edgeSamples && previewFrame.edges?.deref() === (edgeSamples || undefined) &&
       (!paintMode || (previewFrame.references?.deref() === (references || undefined) &&
-        previewFrame.hasEdges === !!edgeSamples && previewFrame.edges?.deref() === (edgeSamples || undefined) &&
         previewFrame.automaticWeights?.deref() === automaticWeights)) &&
       settings.every((value, i) => value === previewFrame.settings[i]));
     const trackCoats = paintMode || !!S.recolor.paintCoats;
