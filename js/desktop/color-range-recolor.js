@@ -916,7 +916,7 @@
     return best;
   }
 
-  function* recoverEdges(src, W, H, core, opts, corePixels, storage, sparseOutput = false) {
+  function* recoverEdges(src, W, H, core, opts, getCorePixels, storage, sparseOutput = false) {
     const requestedDepth = opts.edgeDepth == null ? +opts.edgeExpand || 0 : +opts.edgeDepth;
     const explicit = +opts.edgeExpand || 0;
     const mixedDepth = explicit > 2 || (explicit > 0 && opts.preciseSelection === true)
@@ -938,7 +938,8 @@
     if (!depth && !mixedDepth) return { weights: weights, added: added };
     const sample = toRgb(opts.target);
     let sh = rgbToHsl(sample.r, sample.g, sample.b);
-    const seed = [sample.r / 255, sample.g / 255, sample.b / 255];
+    const unitRgb = ref => [ref.r / 255, ref.g / 255, ref.b / 255];
+    const defaultSeed = unitRgb(sample);
     const region = opts.restrict ? opts.regionMask : null;
     const alphaMin = Math.max(8, opts.alphaMin || 8);
     let work = 0;
@@ -1004,13 +1005,15 @@
       (!opts.exclusionMask || !opts.exclusionMask[p]) &&
       (opts.allowMixedRepair ? opts.allowMixedRepair(p) : !opts.allowRepair || opts.allowRepair(p));
 
-    function conflicts(q, anchor) {
+    function conflicts(q, anchor, bySample = false) {
       if (!ownerAt) return false;
       const owner = p => opts.ownerRoot ? opts.ownerRoot(ownerAt(p)) : ownerAt(p);
       const selected = owner(anchor), x = q % W, y = (q / W) | 0;
       return dirs.some(([dx, dy]) => {
         const n = at(x + dx, y + dy);
-        return n >= 0 && coreAt(n) && owner(n) !== selected;
+        if (n < 0 || !coreAt(n)) return false;
+        const adjacent = owner(n);
+        return adjacent !== selected && (!bySample || opts.ownerTargets[adjacent] !== opts.ownerTargets[selected]);
       });
     }
 
@@ -1050,16 +1053,25 @@
     // Find the first real exterior colour, not an arbitrary point on a ramp.
     // It is either a stable flat neighbour or the dark centre of a groove.
     // Look ahead even at 2px so the inferred weights do not change with the menu setting.
-    function recoverMixedRay(p, x, y, dx, dy, a) {
+    function recoverMixedRay(p, x, y, dx, dy, a, seed) {
       const ray = (d, side = 0) => at(x + dx * d - dy * side, y + dy * d + dx * side);
       const strip = [];
+      // A global scan can give the already-selected mixed rim a separate
+      // component ID. Only a verified matte of the same sample may span it.
+      let separateComponents = false;
+      function incompatible(q) {
+        if (!conflicts(q, p)) return false;
+        if (!opts.ownerTargets || (opts.scope !== 'global' && opts.scope !== 'region') || conflicts(q, p, true)) return true;
+        separateComponents = true;
+        return false;
+      }
       // A wider tolerance can move the core onto a partially mixed pixel.
       // Refit from the nearest stable pair inside that same core instead of
       // treating its new boundary as a cut in the photograph.
       let origin = 0;
       while (true) {
         const inner = ray(origin - 1);
-        if (!visible(inner) || !coreAt(inner) || conflicts(inner, p)) return;
+        if (!visible(inner) || !coreAt(inner) || incompatible(inner)) return;
         const color = rgb(inner);
         if (maxDelta(a, color) <= 18/255) break;
         if (--origin < -4) return;
@@ -1093,9 +1105,38 @@
           previous = t;
           weights.push(Math.round(255 * t));
         }
+        // A dark-side sample needs a pigment signal above the RGB fitting
+        // noise. Brightness alone cannot distinguish a pale rim from dark trim.
+        const coloredRamp = darkExterior && weights.length >= 2 && weights[0] >= 128 &&
+          samePaint(seed, a, true);
+        function measuredPhotoEdge(q, t) {
+          if (!coloredRamp || !opts.opticalEdgeIndex) return false;
+          const index = opts.opticalEdgeIndex(q);
+          if (index < 0) return false;
+          // The background model may have measured this tail against the
+          // next mixed pixel rather than pure paint. Both estimates must
+          // reconstruct the same local foreground and dark endpoint.
+          const fraction = opts.photoBackground.edgeWeights[index] / 255;
+          const inner = t / fraction;
+          if (inner > 1.04 || inner <= t) return false;
+          const reference = rgb(opts.photoBackground.edgeAnchors[index]);
+          return reference.every((v, ch) => Math.abs(v - b[ch] - inner * (a[ch] - b[ch])) <= 6/255);
+        }
+        function hasPigmentTail(c, t, depth) {
+          const delta = c.map((v, ch) => v - b[ch]);
+          if (!coloredRamp || chroma(delta) <= 16/255 ||
+              c.some((v, ch) => Math.abs(v - b[ch] - t * (a[ch] - b[ch])) > 5/255)) return false;
+          // Verify the same mixture and exterior on both adjacent profiles.
+          return [-1, 1].every(side => [-1, 0, 1].some(step => {
+            const q = ray(depth + step, side), end = ray(d + step, side);
+            return visible(q) && (mayMix(q) || measuredPhotoEdge(q, t)) && visible(end) && !coreAt(end) &&
+              maxDelta(rgb(q), c) <= 6/255 && maxDelta(rgb(end), b) <= 6/255;
+          }));
+        }
         for (let i = -origin; i < Math.min(mixedDepth - origin, strip.length); i++) {
           const pixel = strip[i];
-          if (!mayMix(pixel) || conflicts(pixel, p)) return;
+          const photoEdge = !mayMix(pixel);
+          if (incompatible(pixel) || photoEdge && !measuredPhotoEdge(pixel, weights[i] / 255)) return;
           // Disallow isolated lookalikes, allowing 1px lateral steps on diagonal outlines.
           const c = rgb(pixel);
           const supported = [-1, 1].some(side => [-1, 0, 1].some(step => {
@@ -1103,8 +1144,9 @@
             return visible(n) && maxDelta(c, rgb(n)) <= 14/255;
           }));
           if (!supported) return;
-          if (darkExterior && (weights[i] < 128 || !seedPower ||
-              c.reduce((sum, v, channel) => sum + (v - b[channel]) * seedAxis[channel], 0) < seedPower * .5)) break;
+          if ((photoEdge || separateComponents || darkExterior && (weights[i] < 128 || !seedPower ||
+              c.reduce((sum, v, channel) => sum + (v - b[channel]) * seedAxis[channel], 0) < seedPower * .5)) &&
+              !hasPigmentTail(c, weights[i] / 255, origin + i + 1)) break;
           writeEdge(pixel, ray(origin), weights[i]);
         }
         return; // the outside endpoint is never written
@@ -1116,7 +1158,7 @@
     // so it is not always a color mixture. Require a hard exterior step, a
     // same-pigment interior anchor and lateral support; stop before that step.
     // The existing mixture pass remains authoritative for fractional pixels.
-    function snapPaintRim(p, x, y, dx, dy, a) {
+    function snapPaintRim(p, x, y, dx, dy, a, seed) {
       const inner = at(x - dx, y - dy), first = at(x + dx, y + dy);
       if (!allowed(first) || !samePaint(a, rgb(first), true) || !allowed(inner) || !coreAt(inner) || !samePaint(rgb(inner), a, true)) return;
       const extent = Math.min(5, Math.max(3, mixedDepth));
@@ -1166,8 +1208,10 @@
         if (coreAt(p)) yield p;
       }
     }
+    // Both passes read the original anchors, even when their source is a queue iterator.
+    const anchors = getCorePixels || rasterPixels;
     // Each ray is anchored two pixels deep in the original trusted core. No repeated dilation.
-    if (depth) for (const p of corePixels || rasterPixels()) {
+    if (depth) for (const p of anchors()) {
       if (p === -1) { yield; continue; }
       if (++work % 256 === 0) yield;
       const x = p % W, y = (p / W) | 0;
@@ -1240,18 +1284,21 @@
     }
     // Finish legacy repair first: the wider band cannot change its anchors
     // or the weights it already wrote. In precise mode only this pass runs.
-    if (mixedDepth) for (const p of corePixels || rasterPixels()) {
+    if (mixedDepth) for (const p of anchors()) {
       if (p === -1) { yield; continue; }
       if (++work % 256 === 0) yield;
       const x = p % W, y = (p / W) | 0;
       if ((!x || coreAt(p - 1)) && (x + 1 === W || coreAt(p + 1)) &&
           (!y || coreAt(p - W)) && (y + 1 === H || coreAt(p + W))) continue;
+      const owner = anchorHsl ? ownerAt(p) : 0;
+      const seed = anchorHsl ? unitRgb(opts.ownerTargets[owner]) : defaultSeed;
+      if (anchorHsl) sh = anchorHsl[owner];
       const a = rgb(p);
       for (const [dx, dy] of dirs) {
         const first = at(x + dx, y + dy), inner = at(x - dx, y - dy);
         if (mayMix(first) && !coreAt(first) && inner >= 0 && coreAt(inner)) {
-          recoverMixedRay(p, x, y, dx, dy, a);
-          if (opts.preciseSelection === true && opts.contourSnap !== false && !weightAt(first)) snapPaintRim(p, x, y, dx, dy, a);
+          recoverMixedRay(p, x, y, dx, dy, a, seed);
+          if (opts.preciseSelection === true && opts.contourSnap !== false && !weightAt(first)) snapPaintRim(p, x, y, dx, dy, a, seed);
         }
       }
     }
@@ -2147,9 +2194,8 @@
       const start=seed.y*W+seed.x;
       if (!trust[start] || edits?.get(start) || !readable(start)) continue;
       if (trust[start]===1 && photo.edgePixels) {
-        let lo=0, hi=photo.edgePixels.length;
-        while (lo<hi) { const mid=(lo+hi)>>>1; if (photo.edgePixels[mid]<start) lo=mid+1; else hi=mid; }
-        if (photo.edgePixels[lo]===start && readable(photo.edgeAnchors[lo]) && edits?.get(photo.edgeAnchors[lo])!==2) {
+        const lo = photoEdgeIndex(start);
+        if (lo >= 0 && readable(photo.edgeAnchors[lo]) && edits?.get(photo.edgeAnchors[lo])!==2) {
           mixedAnchors.set(start,photo.edgeAnchors[lo]);
           continue;
         }
@@ -2278,6 +2324,29 @@
     }
     let rejected = null;
     function repairAllowed(p, scope) { return allowed(p) && ((scope instanceof PixelTiles ? scope.get(p) : scope[p]) || !(isFieldPixel(p) || rejected && rejected.get(p))); }
+
+    function photoEdgeIndex(p) {
+      const pixels = photo.edgePixels;
+      let lo = 0, hi = pixels.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pixels[mid] < p) lo = mid + 1;
+        else hi = mid;
+      }
+      return pixels[lo] === p ? lo : -1;
+    }
+
+    // Only a source-measured mixed edge can request a fractional write
+    // outside the flood. Preserve explicit masks, crop rejections and edits.
+    function opticalEdgeIndex(p) {
+      if (trust?.[p] !== 1 || !photo.edgePixels || isFieldPixel(p)) return -1;
+      const permitted = q => readable(q) && edits?.get(q) !== 2 && !rejected?.get(q) &&
+        (!opts.coreWeights || opts.coreWeights[q]);
+      const i = photoEdgeIndex(p);
+      if (i < 0 || !permitted(p)) return -1;
+      const anchor = photo.edgeAnchors[i];
+      return trust[anchor] !== 2 && permitted(anchor) ? i : -1;
+    }
 
     function measurePixel(p) {
       const x = p % W, y = (p / W) | 0, k = p * 4;
@@ -4199,9 +4268,10 @@
               const recovered = yield* recoverEdges(src, W, H, scopeMask, Object.assign({}, opts, {
                 target: ref, boundary: evidence && evidence.boundary, allowRepair: scopeAllowed,
                 allowMixedRepair: p => repairAllowed(p, scopeMask),
+                opticalEdgeIndex, photoBackground: photo,
                 edgeDepth: opts.edgeExpand > 0 ? opts.edgeExpand : autoEdgeDepth,
                 adaptiveEdgeBand: autoEdgeBand
-              }), frontier.first(written), storage, true);
+              }), () => frontier.first(written), storage, true);
               for (let i = 0; i < recovered.added.length; i += 2) {
                 if (++work % 4096 === 0) yield;
                 const p = recovered.added[i];
@@ -4247,11 +4317,11 @@
       // Filled holes block rays, but never anchor expansion outside the core.
       const recovered = yield* recoverEdges(src, W, H, weights, Object.assign({}, opts, {
         ownerAt: p => owners.get(p), ownerRoot: root, ownerTargets: ownerTargets, boundary:evidence&&evidence.boundary,
-        allowRepair: p => repairAllowed(p, weights),
+        allowRepair: p => repairAllowed(p, weights), opticalEdgeIndex, photoBackground: photo,
         edgeDepth: opts.edgeExpand > 0 ? opts.edgeExpand : autoEdgeDepth,
         adaptiveEdgeBand: autoEdgeBand
       }),
-        queue.first(result.coreCount), storage);
+        () => queue.first(result.coreCount), storage);
       replaceWeights(recovered.weights);
       result.edgeSamples = recovered.edgeSamples;
       for(let i=0;i<recovered.added.length;i+=2) {
