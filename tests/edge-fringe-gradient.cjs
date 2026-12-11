@@ -44,10 +44,10 @@ function measure(api, f, sel) {
   const result={missed:f.fringe.filter(p=>!weights[p]).length,
     spill:f.protectedPixels.filter(p=>weights[p]>0).length};
   const colors={};
-  for (const mode of ['paint','color-filter']) {
+  for (const mode of ['color-filter']) {
     const out=f.data.slice();
     api.selectiveColorTransfer(f.data,W,H,sel,target,replacement,{out,mode,referenceSpace:'photo',
-      originalData:f.data,paintFinish:true,paintShape:true,paintReferences:sel.paintReferences});
+      originalData:f.data});
     let unchanged=0, pale=0;
     for (const p of f.fringe) {
       const rgb=pixel(out,p);

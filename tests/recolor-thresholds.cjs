@@ -132,7 +132,7 @@ function check(kernel) {
   }
   for (const result of [dark, loose, tight]) {
     const rgba = pixels.slice();
-    kernel.selectiveColorTransfer(rgba, colors.length, 1, result.weights, base.target, '#135ab5', { mode: 'paint' });
+    kernel.selectiveColorTransfer(rgba, colors.length, 1, result.weights, base.target, '#135ab5', { mode: 'color-filter' });
     outputs.push(hash(result.weights), hash(rgba));
   }
   return outputs;
@@ -140,7 +140,7 @@ function check(kernel) {
 
 assert.deepEqual(check(web), check(desktop));
 assert.deepEqual(plateChecks(web), plateChecks(desktop));
-console.log('PASS web/desktop: independent hue, saturation and light, connected seams, 24 linked masks, paint RGBA');
+console.log('PASS web/desktop: independent hue, saturation and light, connected seams, 24 linked masks, filter RGBA');
 
 if (process.argv[2]) {
   // Optional comparison with source copies captured before the change.

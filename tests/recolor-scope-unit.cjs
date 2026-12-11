@@ -64,7 +64,7 @@ async function run() {
     for (const point of [points.red, points.black, points.excluded, points.transparent, points.lowAlpha])
       assert.equal(mask.weights[at(point)], 0, 'details, erasure and transparent protection remain hard');
     const output = data.slice();
-    C.selectiveColorTransfer(output, W, H, mask, target, '#808080', { mode: 'paint', originalData: data });
+    C.selectiveColorTransfer(output, W, H, mask, target, '#808080', { mode: 'color-filter', originalData: data });
     for (let p = 0; p < mask.weights.length; p++) {
       if (!mask.weights[p]) assert.deepEqual(output.subarray(p * 4, p * 4 + 4), data.subarray(p * 4, p * 4 + 4));
       assert.equal(output[p * 4 + 3], data[p * 4 + 3]);

@@ -56,7 +56,7 @@ const select = (source, opts = {}) => C.buildConnectedSelectionAsync(source, W, 
   assert.equal(result.weights[at(17, 29)], 0, 'real opening stays empty');
   const mapped = source.slice();
   const swatch = [199, 70, 102];
-  C.selectiveColorTransfer(mapped, W, H, result, target, '#C74666', { mode: 'paint', originalData: source });
+  C.selectiveColorTransfer(mapped, W, H, result, target, '#C74666', { mode: 'color-filter', originalData: source });
   let edgeError = 0, edgeSamples = 0;
   for (let y = 13; y <= 40; y++) {
     const edge = 26 + Math.floor(y * .38);
@@ -73,7 +73,8 @@ const select = (source, opts = {}) => C.buildConnectedSelectionAsync(source, W, 
   }
   console.log('Soft diagonal edge composition RGB MAE', { mae: edgeError / (3 * edgeSamples), pixels: edgeSamples });
   assert.ok(edgeSamples >= 30);
-  assert.ok(edgeError / (3 * edgeSamples) < 1, 'only the original paint contribution is replaced in mixed edge pixels');
+  // The filter's perceptual ramp is not the retired linear paint ramp.
+  assert.ok(edgeError / (3 * edgeSamples) < 8.3, 'mixed edge stays within the established filter RGB error');
   for (let p = 0; p < expected.length; p++) {
     if (!expected[p]) {
       assert.equal(result.weights[p], 0, 'no weight on definite background');

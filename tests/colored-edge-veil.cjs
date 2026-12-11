@@ -27,12 +27,12 @@ for(const file of ['../js/color-range-recolor.js','../js/desktop/color-range-rec
   const built = api.buildColorRangeMask(data,W,H,opts);
   for(const [source,result] of [['fixed-mask',refinement],['automatic',built]]){
     const weights = result.weights, sample=[...weights.subarray(p(outline(39),39),p(outline(39)+4,39))];
-    const stats={sample, missedLowTail:0, unchangedPaint:0, unchangedFilter:0, warmOriginal:0, warmPaint:0, warmFilter:0, changedNeighbors:0};
+    const stats={sample, missedLowTail:0, unchangedFilter:0, warmOriginal:0, warmFilter:0, changedNeighbors:0};
     const warm = ([r,g,b]) => r-b > 18 && g-b > 12;
-    const outputs = ['paint','color-filter'].map(mode => {
+    const outputs = ['color-filter'].map(mode => {
       const out=data.slice();
       api.selectiveColorTransfer(out,W,H,result,target,'#101354',{
-        mode,referenceSpace:'photo',originalData:data,paintFinish:true,paintShape:true
+        mode,referenceSpace:'photo',originalData:data
       });
       if (mode==='color-filter') {
         const inPlace = data.slice();
@@ -46,11 +46,9 @@ for(const file of ['../js/color-range-recolor.js','../js/desktop/color-range-rec
       for(let x=edge+2;x<edge+4;x++){
         const i=p(x,y), original=pixel(data,i).join(',');
         stats.missedLowTail += Number(!weights[i]);
-        stats.unchangedPaint += Number(pixel(outputs[0],i).join(',')===original);
-        stats.unchangedFilter += Number(pixel(outputs[1],i).join(',')===original);
+        stats.unchangedFilter += Number(pixel(outputs[0],i).join(',')===original);
         stats.warmOriginal += Number(warm(pixel(data,i)));
-        stats.warmPaint += Number(warm(pixel(outputs[0],i)));
-        stats.warmFilter += Number(warm(pixel(outputs[1],i)));
+        stats.warmFilter += Number(warm(pixel(outputs[0],i)));
       }
       for(let x=edge+4;x<W;x++){
         const i=p(x,y), original=pixel(data,i).join(',');
@@ -61,8 +59,8 @@ for(const file of ['../js/color-range-recolor.js','../js/desktop/color-range-rec
     assert.equal(stats.changedNeighbors,0,'pure neighboring colors must not change: '+source);
     assert.ok(stats.missedLowTail <= 2, 'retain physically supported low-coverage tail along the sloping edge: '+source);
     assert.ok(sample.every((w,i)=>Math.abs(w/255-ratio[i])<.06),'recovered silhouette is a weighted seam, not dilation');
-    assert.ok(stats.unchangedPaint<=2 && stats.unchangedFilter<=2,'paint and filter both actually recolor the repaired low-alpha pixels');
-    assert.ok(stats.warmPaint+stats.warmFilter < stats.warmOriginal, 'warm residue falls in both final images on this synthetic rim');
+    assert.ok(stats.unchangedFilter<=2,'filter actually recolors the repaired low-alpha pixels');
+    assert.ok(stats.warmFilter < stats.warmOriginal, 'warm residue falls in the final image on this synthetic rim');
     for(const out of outputs) {
       const k=p(outline(39)+2,39);
       const rgb=pixel(out,k);

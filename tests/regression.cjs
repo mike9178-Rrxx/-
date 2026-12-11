@@ -22,19 +22,17 @@ require('./local-part-stress.cjs');
 require('./dark-chroma-unit.cjs');
 require('./dark-contrast-unit.cjs');
 require('./face-paint-unit.cjs');
-require('./tone-transfer-unit.cjs');
-require('./repaint-repeat-unit.cjs');
 require('./paint-reference-repair-unit.cjs');
+require('./repaint-repeat-unit.cjs');
 require('./same-swatch-unit.cjs');
 require('./chest-fixed-tint.cjs');
-require('./photo-relief-unit.cjs');
 require('./contour-weights-unit.cjs');
 require('./contour-range-unit.cjs');
 require('./material-tone-coverage-unit.cjs');
 require('./material-tone-unit.cjs');
 require('./linear-paint-unit.cjs');
-require('./linear-tint-unit.cjs');
 require('./light-fidelity-unit.cjs');
+require('./linear-tint-unit.cjs');
 require('./recolor-scope-unit.cjs').run().catch(error => { console.error(error); process.exitCode = 1; });
 
 // ProjectPersistence 数据层先行护栏。实现缺失时这里应明确失败。
@@ -406,7 +404,6 @@ const server = http.createServer((req,res) => {
         assert.equal(range.previewCount,0,'取色后不应自动改色');
         const oldPixel=await page.evaluate(({x,y})=>__paint.recolorPixel(x,y),probe);
         await page.evaluate(async ()=>{
-          await __paint.recolor.setTransferMode('color-filter');
           __paint.setColor('#c8102e');
         });
         assert.equal((await page.evaluate(()=>__paint.recolor.state())).previewCount,0,'只选颜色不应自动改色');

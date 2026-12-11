@@ -53,7 +53,7 @@
       target: null,           // 取色点颜色 0xRRGGBB；null = 尚未取色
       targetHex: '',
       seeds: [],
-      transferMode: 'paint', filterExposure: 0,
+      transferMode: 'color-filter', filterExposure: 0,
       scope: 'local',
       includeBackground: true, showBackground: false, backgroundEdits: [], backgroundMode: '',
       edgeExpand: 2, coreWeights: null,
@@ -732,9 +732,15 @@
         required('idx'); required('old'); required('new');
         if (decoded.repairData && (!(decoded.repairData instanceof Uint32Array) || decoded.repairData.length !== decoded.idx.length * 4 ||
             !(decoded.idx instanceof Uint32Array) || decoded.idx.length !== decoded.old.length || decoded.idx.length !== decoded.new.length ||
-            decoded.idx.some(p => p >= pixelCount))) throw new Error('工程换漆修正记录无效');
+            decoded.idx.some(p => p >= pixelCount))) throw new Error('工程改色修正记录无效');
         validateTintBase(decoded, pixelCount);
-        if (decoded.coatChanges) {
+        if (decoded.value?.hdFilter !== undefined) {
+        const f = decoded.value.hdFilter;
+        const rgb = v => Number.isInteger(v) && v >= 0 && v <= 0xffffff;
+        if (!f || !rgb(f.target) || !rgb(f.swatch) || f.swatch !== decoded.value.coatSwatch || !decoded.coatChanges ||
+            !Number.isInteger(f.exposure) || Math.abs(f.exposure) > 60) throw new Error('工程原尺寸滤镜参数无效');
+      }
+      if (decoded.coatChanges) {
           validateCoatSpans(decoded.coatChanges, pixelCount);
           const swatch = decoded.value?.coatSwatch;
           if (!Number.isInteger(swatch) || swatch < 0 || swatch > 0xffffff) throw new Error('工程漆色色卡无效');
@@ -1267,10 +1273,8 @@
       S.recolor.includeBackground = settings.recolor.includeBackground !== false;
       S.recolor.backgroundEdits = (settings.recolor.backgroundEdits || []).map(edit => ({ ...edit }));
       S.recolor.scope = normalizeRecolorScope(settings.recolor.scope);
-      // Migrate only the next recolor; the saved image and history are restored verbatim.
-      // The retired flat option is paint by default, including old projects with a separate flag.
-      const savedMode = settings.recolor.transferMode;
-      S.recolor.transferMode = savedMode === 'luminance' ? 'color-filter' : photoTransferMode(savedMode);
+      // Older modes affect only future trials. Loaded pixels and Undo entries are already baked.
+      S.recolor.transferMode = 'color-filter';
       S.recolor.tintGroup = Number.isSafeInteger(settings.recolor.tintGroup) ? settings.recolor.tintGroup : 0;
       S.recolor.edgeExpand = clamp(Math.round(+settings.recolor.edgeExpand || 0), 0, 5);
       S.recolor.materialReferenceY = Number.isFinite(settings.recolor.materialReferenceY) ? settings.recolor.materialReferenceY : null;
@@ -1780,7 +1784,7 @@
       text += (appliedRepairMode ? ' · 本次漆覆盖 ' : ' · 选区覆盖 ') + coveragePercent(rawWeight ?? weight);
       if (rawWeight !== undefined && weight !== rawWeight) text += ' · 可上色 ' + coveragePercent(weight);
     }
-    if (protection === 255) text += ' · 受保护（可在换漆保护部位关闭）';
+    if (protection === 255) text += ' · 受保护（可在改色保护部位关闭）';
     else if (protection) text += ' · 部分保护 ' + coveragePercent(protection);
     const coverageData = String(weight ?? ''), protectData = String(protection ?? '');
     pixelInfo.dataset.rawCoverage = String(rawWeight ?? '');
@@ -2051,7 +2055,6 @@
       maps[key] = crop;
       room -= (crop.x1 - crop.x0 + 1) * (crop.y1 - crop.y0 + 1) * Type.BYTES_PER_ELEMENT;
     }
-    const anchor = currentPaintLightAnchor();
     const camera = heldOverview || S;
     const part = photoPartDraft;
     const remembered = part?.group?.members.map(member => member.part) || (part?.part ? [part.part] : []);
@@ -2064,8 +2067,6 @@
       diameter: r.repairDiameter, showRange: !!r.showRange,
       preview: !!(paintComparison?.preview ?? r.previewOn), limited: !!r.limited,
       view: { zoom: camera.zoom, panX: camera.panX, panY: camera.panY, userZoomed: camera.userZoomed, width: viewW, height: viewH },
-      anchor: anchor && { x: anchor.x, y: anchor.y, radius: anchor.radius, gray: anchor.gray,
-        encoded: anchor.encoded, count: anchor.count, pixels: Array.from(anchor.pixels) },
       part: part && { id, partIds: part.partIds || [], retainedParts,
         restored: !!part.restored, modified: !!part.modified, combined: !!part.group }
     };
@@ -2138,10 +2139,6 @@
     const automatic = { weights: maps.automaticWeights || weights, references: maps.automaticReferences,
       faceIds: maps.faceIds, edgeSamples: maps.edgeSamples };
     recolorPaint = trial.edited || maps.references ? { weights, references: maps.references, automatic } : automatic;
-    if (trial.anchor) {
-      const encoded = trial.anchor.encoded;
-      paintLightAnchor = { ...trial.anchor, references: { length: n, get: () => encoded } };
-    }
     const { zoom, panX, panY, width, height, userZoomed } = trial.view;
     Object.assign(S, { zoom, panX: panX + (viewW - width) / 2, panY: panY + (viewH - height) / 2, userZoomed });
     recoveredPhotoTrial = true;
@@ -2248,7 +2245,7 @@
       row.append(label, locate, remove); list.append(row);
     }
     const n = S.photoProtections.filter(p => p.enabled).length;
-    $('#photoProtectionStatus').textContent = n ? n + ' 个保护部位已启用，换漆时保留其当前颜色。'
+    $('#photoProtectionStatus').textContent = n ? n + ' 个保护部位已启用，改色时保留其当前颜色。'
       : '选好编号或透明件，再记为保护部位。';
   }
 
@@ -2283,7 +2280,7 @@
       updateRecolorRangeOverlay(unionBounds(oldBounds, photoProtectionBounds));
       if (preview) scheduleRecolorPreview(0);
     }
-    markProjectDirty('更新换漆保护');
+    markProjectDirty('更新改色保护');
     document.dispatchEvent(new Event('photo-protection-change'));
     updateRecolorUI(); requestRender();
   }
@@ -2332,7 +2329,7 @@
   function protectionPenFeedback(drag, point) {
     if (!drag.protectionHint && photoProtectionMask?.[Math.floor(point.y)*S.W + Math.floor(point.x)] === 255) {
       drag.protectionHint = true;
-      toast('这里是已保护的部位，换漆时会保留');
+      toast('这里是已保护的部位，改色时会保留');
     }
   }
 
@@ -2343,8 +2340,8 @@
     if (photoProtectionMask && !S.drag) {
       const stats = current && photoProtectionStats(recolorWeightKey());
       const text = stats ? '原选 ' + stats.count.toLocaleString() + ' px，扣除保护后 ' +
-        (stats.count - stats.blocked).toLocaleString() + ' px 可换漆，其中 ' + stats.partial.toLocaleString() + ' px 限制覆盖。'
-        : S.photoProtections.filter(p => p.enabled).length + ' 个保护部位已启用，换漆时保留其当前颜色。';
+        (stats.count - stats.blocked).toLocaleString() + ' px 可改色，其中 ' + stats.partial.toLocaleString() + ' px 限制覆盖。'
+        : S.photoProtections.filter(p => p.enabled).length + ' 个保护部位已启用，改色时保留其当前颜色。';
       const status = $('#photoProtectionStatus');
       if (status.textContent !== text) status.textContent = text;
     }
@@ -2864,7 +2861,6 @@
       vctx.drawImage(canvas, S.panX + mask.x0*S.zoom, S.panY + mask.y0*S.zoom, canvas.width*S.zoom, canvas.height*S.zoom);
     }
     drawRecolorStartMarker();
-    drawPaintLightAnchor();
     if (S.focusMode && S.focusRegion && S.focusCanvas) {
       vctx.drawImage(S.focusCanvas, x, y, w, h);
     }
@@ -2983,7 +2979,7 @@
     const repair = S.tool === 'recolor' && (S.recolor.repairing || appliedRepairMode);
     const correcting = S.tool === 'recolor' && S.recolor.backgroundMode;
     drawBrushStrokeSample();
-    if (heldOverview || !brushCursorTool() || !S.pointer.inside || !S.img || S.recolor.picking || lightAnchorPickWeights || compareActive() || variantPress?.frame) {
+    if (heldOverview || !brushCursorTool() || !S.pointer.inside || !S.img || S.recolor.picking || compareActive() || variantPress?.frame) {
       cursorLayer.hidden = true;
       return;
     }
@@ -4298,7 +4294,6 @@
     S.recolor.requestId = recolorRequest;
     if (imageChanged) {
       draftPaintImages.delete(S.recolorCanvas);
-      paintLightAnchor = null;
       if (photoBackgroundCache && photoBackgroundCache.data !== S.srcData?.data) {
         photoBackgroundCache.reply?.reject(new Error('原图已更换'));
         photoBackgroundCache = null;
@@ -4559,82 +4554,6 @@
     return peekRecolorField(recolorPaint, 'weights') === weights ? peekRecolorField(recolorPaint, 'references') : null;
   }
 
-  // Per-operation lighting is kept separate from automatic face evidence and
-  // the saved part's maps. The constant reader also covers future repair pixels.
-  let paintLightAnchor = null;
-  function canPickPaintLightAnchor() {
-    const r = S.recolor;
-    const part = photoPartDraft?.id && S.photoParts.find(candidate=>candidate.id===photoPartDraft.id);
-    const single = part ? part.seeds.length === r.seeds.length && part.seeds.every((seed,i)=>
-      seed.x === r.seeds[i].x && seed.y === r.seeds[i].y) : r.scope === 'local' && r.seeds.length === 1;
-    return !!(S.srcData && recolorWeightKey() && r.count && !r.maskPending && !S.processing &&
-      r.transferMode === 'paint' && !photoPartDraft?.group && single &&
-      repairPicks.every(pick => pick.expandedSeed));
-  }
-  function currentPaintLightAnchor() {
-    return paintLightAnchor && canPickPaintLightAnchor() ? paintLightAnchor : null;
-  }
-  function refreshPaintLightAnchor() {
-    ++applySequence;
-    ++recolorPreviewRequest;
-    markPhotoTrialChanged();
-    renderRecolorPreview();
-    queueCompareCrops();
-    requestRender();
-  }
-  function pickPaintLightAnchor(x,y) {
-    if (!canPickPaintLightAnchor()) return { error:'请先选中单块装甲，或点名字调出一个部位。' };
-    const weights = recolorWeightKey();
-    const result = PhotoPaintLightAnchor.sample(S.srcData.data,S.W,S.H,weights,x,y,photoProtectionMask);
-    if (result.anchor) {
-      const { encoded } = result.anchor;
-      paintLightAnchor = { ...result.anchor, references:{ length:weights.length, get:()=>encoded } };
-      refreshPaintLightAnchor();
-    }
-    return result;
-  }
-  function restoreAutoPaintLight() {
-    if (!paintLightAnchor) return;
-    paintLightAnchor = null;
-    refreshPaintLightAnchor();
-  }
-
-  async function prepareRecolorReferences(weights, cancelled) {
-    // The editable draft owns its weights. Keep the original automatic membership and
-    // references across edited previews, so erasing never re-anchors a face.
-    const automatic = recolorPaint?.automatic || recolorPaint;
-    const group = photoPartDraft?.group;
-    const references = group && !group.modified ? new Uint16Array(weights.length) :
-      await ColorRangeRecolor.buildPaintReferencesAsync(S.srcData.data, S.W, S.H, weights,
-      { faceIds: automatic?.faceIds, automatic: automatic, referenceSpace: 'photo',
-        regionMask: recolorRestricted() ? recolorSearchRegion() : null, exclusionMask: S.recolor.exclusionMask,
-        isCancelled: cancelled });
-    if (!references || cancelled()) return null;
-    if (group) {
-      for (let i = 0; i < group.members.length; i++) {
-        const member = group.members[i], box = member.part.maps.weights;
-        if (!member.references) {
-          // A part may have been remembered immediately after a brush stroke,
-          // before a preview computed its corrected references. Rebuild it alone.
-          const auto = member.automatic || (member.part.edited ? { get: () => 0 } : member.weights);
-          const resolved = await ColorRangeRecolor.buildPaintReferencesAsync(S.srcData.data, S.W, S.H, member.weights,
-            { automatic: { weights: auto }, weightsBBox: box, regionMask: member.region,
-              referenceSpace: 'photo', isCancelled: cancelled, deferWideMaps: true });
-          if (!resolved || cancelled()) return null;
-          member.references = resolved;
-          if (typeof WeakRef === 'function') restoredPartReferences.set(member.part, new WeakRef(resolved));
-        }
-        const read = member.references.get ? p => member.references.get(p) : p => member.references[p];
-        for (let y = box.y0; y <= box.y1; y++)
-          for (let p = y*S.W + box.x0, end = y*S.W + box.x1; p <= end; p++)
-            if (group.owners[p] === i + 1 && (!group.modified || weights[p] === member.weights.get(p))) references[p] = read(p);
-      }
-    }
-    if (photoPartDraft?.part && !photoPartDraft.modified && typeof WeakRef === 'function')
-      restoredPartReferences.set(photoPartDraft.part, new WeakRef(references));
-    recolorPaint = { weights: weights, references: references, automatic: automatic };
-    return references;
-  }
   let recolorPreviewTimer = 0;
   let recolorRebuildTimer = 0;
 
@@ -4752,7 +4671,6 @@
 
   /* 新图载入时重建 ColorRangeRecolor 的工作图层 */
   function resetRecolorRuntime() {
-    lightAnchorPickWeights = null;
     closeAppliedRepair();
     appliedRepairSession = null;
     cancelBackgroundMode();
@@ -4867,9 +4785,7 @@
     el.recolorCoverageVal.textContent = cov;
     paintRange(el.recolorCoverage);
 
-    $('#recolorTransferMode').value = S.recolor.transferMode;
     updateFilterPaintHint();
-    $('#recolorFilterExposureField').hidden = S.recolor.transferMode !== 'color-filter';
     syncFilterExposure();
     el.recolorScope.value = S.recolor.scope;
     el.recolorScope.disabled = !hasImg || S.processing || brushing;
@@ -4890,7 +4806,7 @@
     }
     $('#backgroundHint').textContent = r.backgroundMode === 'protect' ? '点击地面以保护附近像素。Esc 取消。'
       : r.backgroundMode === 'keep' ? '沿零件短划以解除局部保护。Esc 取消。'
-      : r.showBackground && r.previewOn ? '换漆预览期间暂时隐藏背景标记。'
+      : r.showBackground && r.previewOn ? '改色预览期间暂时隐藏背景标记。'
       : r.showBackground && !photoOverlay ? '正在准备原图的背景标记…'
       : '点击保护误选的地面，或沿误判的零件短划。修正随本图保留。';
     el.recolorRestrictControl.hidden = S.recolor.scope !== 'local';
@@ -5023,7 +4939,7 @@
       (S.W !== S.origW || S.H !== S.origH ? '（导入缩放）' : '（原尺寸）')];
     if (S.recolor.backend) lines.push((S.recolor.backend === 'worker' ? 'Worker' : '主线程分块') +
       (S.recolor.scope === 'local' ? ' · 局部候选块 256×256' : ' · 同色扫描以 1024 像素段存储') +
-      ' · 预览块 256×256，使用处理尺寸逐像素换漆');
+      ' · 预览块 256×256，使用处理尺寸逐像素改色');
     if (Number.isFinite(t.readyMs)) lines.push('上次选区 ' + Math.round(t.readyMs) + ' ms');
     if (photoBackgroundCache?.map) lines.push('原图背景保护 · ' +
       (t.photoBackgroundBackend === 'worker' ? 'Worker' : '主线程分块') + ' ' +
@@ -5121,7 +5037,6 @@
     const brushing = S.drag?.type === 'recolorRepair' || S.drag?.type === 'backgroundEdit' || S.drag?.type === 'appliedRepair';
     const hasRange = !!(recolorWeightKey() && S.recolor.count);
     const canUse = hasRange && !S.recolor.maskPending && !brushing && !S.transparent && !S.processing && !correctionIntent;
-    updatePaintLightAnchorControls(hasRange, canUse);
     const showCorrection = S.recolor.scope === 'local' && hasRange && !repairing;
     el.recolorAppend.hidden = el.recolorSubtract.hidden = !showCorrection;
     el.recolorAppend.disabled = el.recolorSubtract.disabled = S.recolor.maskPending || S.processing || brushing;
@@ -5192,16 +5107,16 @@
     }
     el.recolorRepairDiameter.disabled = brushing;
     syncDiameter(el.recolorRepairDiameter, el.recolorRepairDiameterVal, S.recolor.repairDiameter);
-    el.recolorPreviewBtnBar.disabled = !canUse || !!lightAnchorPickWeights;
-    $('#paintCompareOpen').disabled = !canUse || appliedRepairMode || !!lightAnchorPickWeights;
-    el.recolorApplyBtnBar.disabled = !canUse || !!lightAnchorPickWeights;
+    el.recolorPreviewBtnBar.disabled = !canUse;
+    $('#paintCompareOpen').disabled = !canUse || appliedRepairMode;
+    el.recolorApplyBtnBar.disabled = !canUse;
     if (el.recolorPreviewState) el.recolorPreviewState.hidden = !S.recolor.previewOn;
 
     let info;
     if (straightRepairMode && !S.recolor.maskPending && (repairing || appliedRepairMode)) {
       info = straightRepairAnchor ? '点击终点 · Esc 取消' : '点击直边起点';
     } else if (appliedRepairMode) {
-      info = S.recolor.repairErase ? '沿越界处擦除这次漆' : '沿漏色或发白的漆面补漆';
+      info = S.recolor.repairErase ? '沿越界处擦除这次漆' : '沿漏色的漆面补色';
     } else if (correctionIntent) {
       info = removalProposal ? '核对橙色范围后确认减去' : correctionIntent === 'append' ? '点击漏选的漆面' : '点击要减去的部分';
     } else if (S.recolor.backgroundMode) {
@@ -5224,7 +5139,7 @@
     } else if (S.recolor.target == null) {
       info = mode === 'pick' ? '点击画面取色' : '拖动框选区域';
     } else if (!hasRange && appliedRepairSession?.active) {
-      info = '已应用 · 可修正这次换漆';
+      info = '已应用 · 可修正这次改色';
     } else if (!hasRange) {
       info = '点击画面重新取色，或调整容差重新标记';
     } else {
@@ -5237,7 +5152,7 @@
       const erase = straightRepairAnchor?.erase ?? S.recolor.repairErase;
       el.badge.textContent = (erase ? '两点擦直边 · ' : '两点补直边 · ') + info;
     } else if (appliedRepairMode) {
-      el.badge.textContent = S.recolor.repairErase ? '擦除这次漆 · 拖动恢复下方颜色' : '补漆 · 拖动补色或修正受光';
+      el.badge.textContent = S.recolor.repairErase ? '擦除这次漆 · 拖动恢复下方颜色' : '补漆 · 拖动补上这次颜色';
     } else if (S.recolor.backgroundMode) {
       el.badge.textContent = S.recolor.backgroundMode === 'protect' ? '背景保护 · 点击地面' : '保留零件 · 沿零件短划';
     } else if (repairing) {
@@ -5263,7 +5178,6 @@
 
   function setRecolorMode(mode) {
     if (!S.img) return;
-    lightAnchorPickWeights = null;
     closeAppliedRepair();
     clearRecolorCorrection();
     cancelBackgroundMode();
@@ -5348,7 +5262,6 @@
   }
 
   function startRecolorPick() {
-    lightAnchorPickWeights = null;
     closeAppliedRepair();
     if (!S.img || S.processing) return;
     clearRecolorCorrection();
@@ -5614,7 +5527,6 @@
       S.recolor.seeds.push(seed);
     }
     // Re-picking and appending can change which material this operation denotes.
-    paintLightAnchor = null;
     S.recolor.targetHex = rgbToHex(S.recolor.target);
     const debug = {
       client: pointer && Number.isFinite(pointer.clientX) && Number.isFinite(pointer.clientY)
@@ -5873,7 +5785,6 @@
       }
     }
     r.seeds = [first];
-    paintLightAnchor = null;
     clearRecolorCorrection();
     return refreshRecolorSelection(false);
   }
@@ -6375,77 +6286,6 @@
     vctx.restore();
   }
 
-  let lightAnchorPickWeights = null, lightAnchorPickError = '', lightAnchorMarkerTimer = 0;
-  const lightAnchorInstruction = '点这块装甲上一处光照均匀的漆面，避开最亮的反光和最暗的缝。';
-
-  function updatePaintLightAnchorControls(hasRange, canUse) {
-    const group = $('#paintLightAnchorTools'), button = $('#paintLightAnchorPick'), hint = $('#paintLightAnchorHint');
-    group.hidden = !hasRange || S.recolor.transferMode !== 'paint' || !!appliedRepairMode;
-    const available = !group.hidden && canUse && !paintComparison && !S.recolor.backgroundMode && canPickPaintLightAnchor();
-    if (!available || lightAnchorPickWeights !== recolorWeightKey()) lightAnchorPickWeights = null;
-    const picking = !!lightAnchorPickWeights, anchor = currentPaintLightAnchor();
-    button.disabled = !available;
-    button.setAttribute('aria-pressed', String(picking));
-    button.textContent = picking ? '取消指定' : anchor ? '重新指定' : '指定受光参考';
-    $('#paintLightAnchorAuto').hidden = !anchor;
-    $('#paintLightAnchorAuto').disabled = !canUse || !!paintComparison;
-    const label = picking ? lightAnchorPickError || lightAnchorInstruction
-      : group.hidden ? ''
-      : anchor ? '原片 (' + anchor.x + ', ' + anchor.y + ') · ' + anchor.count + ' 个采样像素'
-      : canUse && !paintComparison && !S.recolor.backgroundMode && !canPickPaintLightAnchor()
-        ? '请调出单个已记部位，或用「单块装甲」单击选取。' : '';
-    if (hint.textContent !== label) hint.textContent = label;
-  }
-
-  function stopPaintLightPicking() {
-    lightAnchorPickWeights = null;
-    lightAnchorPickError = '';
-    updateRecolorBar(); applyCursor(); requestRender();
-  }
-
-  function togglePaintLightPicking() {
-    if (lightAnchorPickWeights) return stopPaintLightPicking();
-    if (!canPickPaintLightAnchor()) return;
-    lightAnchorPickError = '';
-    lightAnchorPickWeights = recolorWeightKey();
-    view.focus({ preventScroll:true });
-    updateRecolorBar(); applyCursor(); requestRender();
-  }
-
-  function acceptPaintLightPoint(pt) {
-    const result = pt.inside ? pickPaintLightAnchor(Math.floor(pt.x), Math.floor(pt.y))
-      : {error:'点在照片外。请在已选装甲的均匀漆面上再点一次。'};
-    if (result.error) {
-      lightAnchorPickError = result.error;
-      updateRecolorBar();
-      return;
-    }
-    clearTimeout(lightAnchorMarkerTimer);
-    lightAnchorMarkerTimer = setTimeout(() => { lightAnchorMarkerTimer = 0; requestRender(); }, 2200);
-    stopPaintLightPicking();
-  }
-
-  function drawPaintLightAnchor() {
-    if (S.tool !== 'recolor' || (!lightAnchorPickWeights && !lightAnchorMarkerTimer)) return;
-    const anchor = currentPaintLightAnchor();
-    if (!anchor) return;
-    const {zoom, panX, panY, W} = S;
-    vctx.save();
-    vctx.fillStyle = 'rgba(255, 183, 39, .4)';
-    for (const p of anchor.pixels) vctx.fillRect(panX + (p % W) * zoom, panY + Math.floor(p / W) * zoom, zoom, zoom);
-    const cx = panX + (anchor.x + .5) * zoom, cy = panY + (anchor.y + .5) * zoom;
-    const half = Math.max(7, (anchor.radius + .5) * zoom + 2);
-    for (const [color,width] of [['#252018', 3], ['#ffda82', 1.5]]) {
-      vctx.strokeStyle = color; vctx.lineWidth = width; vctx.beginPath();
-      for (const dx of [-1,1]) for (const dy of [-1,1]) {
-        const x = cx + dx * half, y = cy + dy * half;
-        vctx.moveTo(x - dx * 4, y); vctx.lineTo(x, y); vctx.lineTo(x, y - dy * 4);
-      }
-      vctx.stroke();
-    }
-    vctx.restore();
-  }
-
   let directSelectionTool = null;
 
   function useDirectSelectionTool(erase) {
@@ -6469,7 +6309,6 @@
   }
 
   function beginRecolorRepair(allowBlank = false) {
-    lightAnchorPickWeights = null;
     const r = S.recolor;
     if (!S.img || (!recolorWeightKey() && allowBlank !== true) || S.processing || r.repairing || S.drag || (r.frozen && r.maskPending)) return;
     clearAutoCorrections();
@@ -6489,7 +6328,6 @@
 
   function finishRecolorRepair() {
     directSelectionTool = null;
-    paintLightAnchor = null;
     if (!appliedRepairMode) resetStraightRepair();
     if (S.drag && S.drag.type === 'recolorRepair') endRecolorRepairStroke(null, true);
     repairUndo.length = repairRedo.length = repairPicks.length = 0;
@@ -6507,7 +6345,7 @@
     S.recolor.repairing = false;
     if (S.recolor.scope !== 'local') S.recolor.repairErase = false;
     markPhotoTrialChanged();
-    setRecolorStatus(S.recolor.count ? '修正完成，可以预览换漆效果' : '选区为空，请补选或重新取色');
+    setRecolorStatus(S.recolor.count ? '修正完成，可以预览改色效果' : '选区为空，请补选或重新取色');
     updateRecolorUI(); applyCursor(); requestRender();
   }
 
@@ -7114,15 +6952,7 @@
   }
 
   function appliedRepairCoat(session, p, weight) {
-    const beneath = session.coatsBefore?.[p] || 0;
-    if (!weight) return beneath;
-    if (session.mode !== 'paint') return 0;
-    const initial = session.appliedWeights[p];
-    if (!session.replacePhotoPaint && session.materialBefore?.[p] && (beneath & 0xffffff) === session.replacement) {
-      const prior = beneath >>> 24;
-      weight = initial > prior && weight < initial ? prior + Math.round((initial - prior) * weight / initial) : Math.max(prior, weight);
-    }
-    return weight * 0x1000000 + session.replacement;
+    return weight ? (session.hdFilter ? weight * 0x1000000 + session.replacement : 0) : session.coatsBefore?.[p] || 0;
   }
 
   function putAppliedRepairBounds(b) {
@@ -7204,7 +7034,7 @@
           S.recolor.dirty = true;
           pushHistory({ type: record.type, idx: record.idx, old: record.old, new: record.new, repairData: record.repairData,
             value: { repairId: session.id, repairMaterial: !!record.materialChanged } });
-          setRecolorStatus(drag.erase ? '已擦除这次漆，可撤销' : '已修正这笔换漆，可撤销', 'ok');
+          setRecolorStatus(drag.erase ? '已擦除这次漆，可撤销' : '已修正这笔改色，可撤销', 'ok');
         }
       } else if (drag.count) {
         for (const tile of drag.tiles.values()) putAppliedRepairBounds(tile.bounds);
@@ -7373,7 +7203,7 @@
 
   async function renderCompareCrops(s, generation) {
     const stale = () => paintComparison !== s || s.generation !== generation || s.weights !== recolorWeightKey();
-    const inputs = await preparePreviewInputs(s.weights, stale);
+    const inputs = await preparePreviewInputs(s.weights);
     if (!inputs || stale()) return;
     const crop = comparisonCrop(s), { x, y, w, h } = crop;
     // Only one native crop is staged. Retained cards are bounded and never own a full photo buffer.
@@ -7436,44 +7266,6 @@
         e.preventDefault(); e.stopImmediatePropagation(); closePaintComparison(true);
       }
     }, true);
-  }
-
-  function paintWriteWeights(weights, swatch, changes, appliedWeights) {
-    const { paintCoats, materialWeights } = S.recolor;
-    if (!changes && !photoProtectionMask && (!materialWeights || !paintCoats)) return weights;
-    const read = weights.get ? p => weights.get(p) : p => weights[p];
-    const source = S.srcData.data;
-    const previous = appliedWeights && S.recolorImage.data;
-    const calibrated = !!currentPaintLightAnchor();
-    const recoat = new Set();
-    if (materialWeights && paintCoats && ColorRangeRecolor.matchesOpaquePaint && !calibrated && !photoPartDraft?.restored) {
-      const opaque = 255 * 0x1000000 + swatch;
-      for (const {x, y} of S.recolor.seeds) {
-        if (x <= 0 || y <= 0 || x >= S.W - 1 || y >= S.H - 1) continue;
-        const p = y * S.W + x;
-        // An explicit click can correct an old, inconsistent full coat on a
-        // continuous painted face. Optical edges and unclicked highlights keep
-        // the ordinary same-swatch limit.
-        if (paintCoats[p] === opaque && paintCoats[p-1] === opaque && paintCoats[p+1] === opaque &&
-            paintCoats[p-S.W] === opaque && paintCoats[p+S.W] === opaque &&
-            !ColorRangeRecolor.matchesOpaquePaint(S.recolorImage.data, p*4, swatch)) recoat.add(p);
-      }
-    }
-    return { length: weights.length, get(p) {
-      const raw = read(p), weight = protectedWeight(p, raw);
-      if (!weight) return 0;
-      const old = paintCoats?.[p] || 0;
-      // Only the active material can retain coverage. Starting a new material,
-      // tinting the pixel or using a different swatch permits a fresh application.
-      if (!calibrated && !photoPartDraft?.restored && materialWeights?.[p] && (old & 0xffffff) === swatch &&
-          (old >>> 24) >= weight &&
-          !(weight === 255 && (recoat.has(p) ||
-            ColorRangeRecolor.unpaintedPhotoHighlight(source, S.recolorImage.data, p * 4, swatch)))) return 0;
-      if (changes && source[p * 4 + 3] >= 8 && old !== (weight * 0x1000000 + swatch))
-        changes.add(p, weight, old);
-      if (previous && previous[p * 4 + 3] >= 8) appliedWeights[p] = weight;
-      return raw;
-    } };
   }
 
   function restorePaintChanges(spans, swatch, undo) {
@@ -7548,25 +7340,15 @@
       x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
   }
 
-  function sameTileInputs(bounds, current, prior, paint) {
-    if (!prior.weights || !!prior.references !== !!current.references || !!prior.edges !== !!current.edges ||
-        prior.automaticWeights !== current.automaticWeights) return false;
-    if (prior.weights === current.weights && prior.references === current.references && prior.edges === current.edges) return true;
+  function sameTileInputs(bounds, current, prior) {
+    if (!prior.weights || !!prior.edges !== !!current.edges) return false;
+    if (prior.weights === current.weights && prior.edges === current.edges) return true;
     const read = (map, p) => map?.get ? map.get(p) : map?.[p];
-    if (paint && prior.weights !== current.weights) {
-      // The finish filter reads the original surface outside this tile.
-      const halo = ColorRangeRecolor.paintToneHalo;
-      const left = Math.max(0, bounds.x0 - halo), right = Math.min(S.W - 1, bounds.x1 + halo);
-      const top = Math.max(0, bounds.y0 - halo), bottom = Math.min(S.H - 1, bounds.y1 + halo);
-      for (let y = top; y <= bottom; y++) for (let p = y * S.W + left, end = y * S.W + right; p <= end; p++)
-        if (read(prior.weights, p) !== read(current.weights, p)) return false;
-    }
     for (let y = bounds.y0; y <= bounds.y1; y++) {
       for (let p = y * S.W + bounds.x0, end = y * S.W + bounds.x1; p <= end; p++) {
         const weight = read(current.weights, p);
         if (weight !== read(prior.weights, p)) return false;
-        if (weight && (read(prior.references, p) !== read(current.references, p) ||
-            read(prior.edges, p) !== read(current.edges, p))) return false;
+        if (weight && read(prior.edges, p) !== read(current.edges, p)) return false;
       }
     }
     return true;
@@ -7575,55 +7357,12 @@
   // Keep the original sampling boundary for a photo edge and the original
   // source swatch for hue adjustments when replaying different saved parts.
   function transferPhotoRange(source, W, H, selection, target, replacement, options) {
-    if (options.mode === 'color-filter') {
-      // Resolve permission as selection coverage before the linear-light
-      // filter. Mixing RGB afterward would no longer conserve luminance.
-      if (photoProtectionBounds) {
-        const weights = selection.weights;
-        const read = weights.get ? p => weights.get(p) : p => weights[p];
-        selection = { ...selection, weights: { length: weights.length, get: p => protectedWeight(p, read(p)) } };
-      }
-      return transferPartRange(source, W, H, selection, target, replacement, options);
+    if (photoProtectionBounds) {
+      const weights = selection.weights;
+      const read = weights.get ? p => weights.get(p) : p => weights[p];
+      selection = { ...selection, weights: { length: weights.length, get: p => protectedWeight(p, read(p)) } };
     }
-    const result = transferPartRange(source, W, H, selection, target, replacement, options);
-    if (!photoProtectionBounds || options.rendered || !result.bounds) return result;
-    // The photo kernel has already resolved foreground/background mixing. Apply the
-    // remaining permission against the visible undercoat, without treating a
-    // sticker mask as new evidence for material, exposure or foreground sampling.
-    const raw = recolorWeightKey(), read = raw.get ? p => raw.get(p) : p => raw[p];
-    const draft = options.historyDraft;
-    if (draft) {
-      let used = 0;
-      for (let i = draft.count, end = i + result.count; i < end; i++) {
-        const p = draft.idx[i], old = draft.old[i];
-        let rgb = draft.new[i];
-        if (photoProtectionMask[p]) {
-          const weight = read(p), alpha = weight ? protectedWeight(p, weight)/weight : 0;
-          rgb = recolorPack(Math.round((old >>> 16) + ((rgb >>> 16) - (old >>> 16))*alpha),
-            Math.round((old >>> 8 & 255) + ((rgb >>> 8 & 255) - (old >>> 8 & 255))*alpha),
-            Math.round((old & 255) + ((rgb & 255) - (old & 255))*alpha));
-          if (rgb === old) continue;
-        }
-        const j = draft.count + used++;
-        draft.idx[j] = p; draft.old[j] = old; draft.new[j] = rgb;
-      }
-      result.count = used;
-    } else if (options.out) {
-      const box = options.patchBounds, dest = options.out, m = photoProtectionBounds, b = result.bounds;
-      for (let y = Math.max(b.y0,m.y0); y <= Math.min(b.y1,m.y1); y++)
-        for (let x = Math.max(b.x0,m.x0); x <= Math.min(b.x1,m.x1); x++) {
-          const p = y*W + x;
-          if (!photoProtectionMask[p]) continue;
-          const weight = read(p), effective = protectedWeight(p, weight);
-          if (weight === effective) continue;
-          const k = p*4, d = box ? ((y-box.y0)*(box.x1-box.x0+1) + x-box.x0)*4 : k;
-          if (dest[d] === source[k] && dest[d+1] === source[k+1] && dest[d+2] === source[k+2]) continue;
-          const alpha = effective/weight;
-          for (let c = 0; c < 3; c++) dest[d+c] = Math.round(source[k+c] + (dest[d+c]-source[k+c])*alpha);
-          if (dest[d] === source[k] && dest[d+1] === source[k+1] && dest[d+2] === source[k+2]) result.count--;
-        }
-    }
-    return result;
+    return transferPartRange(source, W, H, selection, target, replacement, options);
   }
 
   function transferPartRange(source, W, H, selection, target, replacement, options) {
@@ -7631,7 +7370,6 @@
     const transfer = opts => ColorRangeRecolor.selectiveColorTransfer(source, W, H, selection, target, replacement, opts);
     if (!group || !group.scoped || options.rendered) return transfer(options);
     const patch = options.patchBounds, box = patch || options.bounds;
-    const sources = [target, ...group.members.map(member => member.part.target)];
     const regions = [null, ...group.members.map(member => member.region)];
     let count = 0, bounds = null;
     for (let y = box.y0; y <= box.y1; y++) {
@@ -7645,10 +7383,7 @@
           opts.out = options.out.subarray(4 * ((y - box.y0) * (box.x1 - box.x0 + 1) + start - box.x0));
         } else opts.bounds = span;
         if (options.historyDraft) opts.historyDraft = { ...options.historyDraft, count: options.historyDraft.count + count };
-        // A filter operation uses one exposure curve, including partial
-        // rerenders and later brush fixes. Per-part lighting is only for paint.
-        const sample = options.mode === 'color-filter' ? target : sources[owner];
-        const result = ColorRangeRecolor.selectiveColorTransfer(source, W, H, selection, sample, replacement, opts);
+        const result = ColorRangeRecolor.selectiveColorTransfer(source, W, H, selection, target, replacement, opts);
         count += result.count;
         bounds = unionBounds(bounds, result.bounds);
       }
@@ -7656,31 +7391,16 @@
     return { count, bounds };
   }
 
-  async function preparePreviewInputs(weights, cancelled) {
-    const mode = S.recolor.transferMode;
-    if (cancelled()) return;
-    let references = mode === 'paint' ? (currentPaintLightAnchor()?.references || recolorReferences(weights)) : null;
-    if (mode === 'paint' && !references && ColorRangeRecolor.buildPaintReferencesAsync) {
-      references = await prepareRecolorReferences(weights, cancelled);
-      if (!references || cancelled()) return;
-    }
+  async function preparePreviewInputs(weights) {
     const automatic = recolorPaint?.automatic || recolorPaint;
-    const edgeSamples = peekRecolorField(automatic, 'edgeSamples');
-    const automaticWeights = mode === 'paint' && S.recolor.editedMask ? peekRecolorField(automatic, 'weights') : undefined;
-    return { weights, automatic, references, edgeSamples, automaticWeights };
+    return { weights, automatic, edgeSamples: peekRecolorField(automatic, 'edgeSamples') };
   }
 
-  // Both the main preview and comparison crops address the original photo coordinates.
   function previewTransfer(inputs, color) {
-    const { weights, references, edgeSamples, automaticWeights } = inputs;
-    const mode = S.recolor.transferMode, replacement = hexToRgb(color);
-    const selection = { weights: mode === 'paint' ? paintWriteWeights(weights, replacement) : weights,
-      surfaceWeights: weights, edgeSamples, automaticWeights };
-    const options = { coverage: S.recolor.coverage, mode, paintFinish: true, paintShape: true,
-      filterExposure: activeFilterExposure(), fixedPaintLight: !!currentPaintLightAnchor(),
-      originalData: S.srcData.data, paintReferenceY: S.recolor.paintReferenceY,
-      paintReferences: references, referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null,
-      replacePhotoPaint: !!photoPartDraft?.restored, paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
+    const { weights, edgeSamples } = inputs, replacement = hexToRgb(color);
+    const selection = { weights, surfaceWeights: weights, edgeSamples };
+    const options = { mode: 'color-filter', filterExposure: activeFilterExposure(), referenceSpace: 'photo',
+      originalData: S.srcData.data, regionMask: recolorRestricted() ? recolorSearchRegion() : null };
     return output => transferPhotoRange(S.recolorImage.data, S.W, S.H, selection, S.recolor.target, replacement, { ...options, ...output });
   }
 
@@ -7689,7 +7409,7 @@
   }
 
   function activeFilterExposure() {
-    return S.recolor.transferMode === 'color-filter' ? S.recolor.filterExposure : 0;
+    return S.recolor.filterExposure;
   }
 
   function syncFilterExposure() {
@@ -7703,19 +7423,11 @@
     slider.setAttribute('aria-valuetext', label);
   }
 
-  function photoTransferMode(style) {
-    return style === 'color-filter' ? style : 'paint';
-  }
-
-  function setPhotoTransferStyle(style) {
-    S.recolor.transferMode = photoTransferMode(style);
-  }
-
   function currentPaintColor() { return paintComparison?.selected || S.color; }
 
   function updateFilterPaintHint() {
     const hint = $('#recolorFilterHint');
-    if (S.recolor.transferMode !== 'color-filter' || S.transparent) { hint.hidden = true; return; }
+    if (S.transparent) { hint.hidden = true; return; }
     const { r, g, b } = ColorRangeRecolor.toRgb(currentPaintColor());
     hint.hidden = .2126*r + .7152*g + .0722*b >= 115;
   }
@@ -7724,23 +7436,22 @@
     if (!S.img || !S.recolorImage || !recolorWeightKey() || S.recolor.maskPending) return;
     if (S.transparent) { clearRecolorPreviewLayers(); updateRecolorUI(); return; }
     const request = ++recolorPreviewRequest, version = recolorImageVersion, protection = photoProtectionRevision;
-    const source = S.recolorImage.data, weights = recolorWeightKey(), referenceY = S.recolor.paintReferenceY;
+    const source = S.recolorImage.data, weights = recolorWeightKey();
     const target = S.recolor.target, color = currentPaintColor(), mode = S.recolor.transferMode;
     const filterExposure = activeFilterExposure(), coverage = S.recolor.coverage, started = performance.now();
     const cancelled = () => request !== recolorPreviewRequest || version !== recolorImageVersion || weights !== recolorWeightKey() ||
       currentPaintColor() !== color || S.recolor.transferMode !== mode || activeFilterExposure() !== filterExposure || S.transparent || protection !== photoProtectionRevision;
     S.recolor.previewOn = true;
     updateRecolorBar();
-    const inputs = await preparePreviewInputs(weights, cancelled);
+    const inputs = await preparePreviewInputs(weights);
     if (!inputs || cancelled()) return;
-    const { automatic, references, edgeSamples, automaticWeights } = inputs;
+    const { automatic, edgeSamples } = inputs;
     const transfer = previewTransfer(inputs, color);
     const prior = previewFrame?.version === version ? previewFrame : null;
-    const settings = [target, color, mode, coverage, referenceY, protection, currentPaintLightAnchor()?.encoded, filterExposure];
+    const settings = [target, color, mode, coverage, protection, filterExposure];
     const sameSettings = prior && settings.every((value, i) => value === prior.settings[i]);
-    const current = { weights, references, edges: edgeSamples || null, automaticWeights };
-    const oldInputs = prior && { weights: prior.weights?.deref(), references: prior.references?.deref(),
-      edges: prior.edges?.deref(), automaticWeights: prior.automaticWeights?.deref() };
+    const current = { weights, edges: edgeSamples || null };
+    const oldInputs = prior && { weights: prior.weights?.deref(), edges: prior.edges?.deref() };
     const index = coverageForPreview(weights);
     const tiles = new Map(Array.from(index.tiles, id => [id, { bounds: tileBounds(id, index.bounds), count: 0, faces: new Set() }]));
     const dirty = new Set([...(prior?.tiles.keys() || []), ...tiles.keys()]);
@@ -7765,7 +7476,7 @@
     for (const id of dirty) {
       const last = prior?.tiles.get(id), next = tiles.get(id);
       const rect = unionBounds(last?.bounds, next?.bounds);
-      if (next && last && sameSettings && prior.hasEdges === !!edgeSamples && sameTileInputs(rect, current, oldInputs, mode === 'paint')) {
+      if (next && last && sameSettings && prior.hasEdges === !!edgeSamples && sameTileInputs(rect, current, oldInputs)) {
         next.count = last.count;
         next.faces = last.faces;
       } else {
@@ -7818,8 +7529,7 @@
     if (!prior || pixels >= weights.length / 2) S.recolorPreviewCtx.putImageData(S.recolorPreviewImage, 0, 0);
     else for (const { bounds, patch } of patches) S.recolorPreviewCtx.putImageData(patch, bounds.x0, bounds.y0);
     const weak = value => value && typeof WeakRef === 'function' ? new WeakRef(value) : null;
-    previewFrame = { request, version, tiles, settings, weights: weak(weights), references: weak(references),
-      edges: weak(edgeSamples), hasEdges: !!edgeSamples, automaticWeights: weak(automaticWeights) };
+    previewFrame = { request, version, tiles, settings, weights: weak(weights), edges: weak(edgeSamples), hasEdges: !!edgeSamples };
     S.recolor.timings.previewTiles = tileCount;
     S.recolor.timings.previewRequest = request;
     S.recolor.timings.previewDirtyTiles = dirtyTileIds;
@@ -7847,7 +7557,7 @@
       return;
     }
     if (!recolorWeightKey() || !S.recolor.count) {
-      toast('请先标记需要换漆的区域');
+      toast('请先标记需要改色的区域');
       return;
     }
     if (S.transparent) {
@@ -7863,7 +7573,6 @@
   function cancelRecolorPending(silent) {
     const hadTrial = !!recolorWeightKey();
     recoveredPhotoTrial = false;
-    lightAnchorPickWeights = null;
     cancelBackgroundMode();
     finishRecolorRepair();
     recolorPaint = null;
@@ -7886,7 +7595,7 @@
     releaseRecolorPreview();
     clearRecolorOutline();
     if (hadTrial && !silent) markProjectDirty('取消未应用的试色');
-    if (!silent) setRecolorStatus('已取消本次换漆范围和预览');
+    if (!silent) setRecolorStatus('已取消本次改色范围和预览');
     updateRecolorUI();
     requestRender();
   }
@@ -7926,49 +7635,24 @@
 
     const applyId = ++applySequence;
     const color = currentPaintColor(), protection = photoProtectionRevision;
-    const paintMode = S.recolor.transferMode === 'paint', filterExposure = activeFilterExposure();
+    const filterExposure = activeFilterExposure();
+    // Only a single independent application has an original-size replay contract.
+    const hdFilter = !!hdOriginal && !photoPartDraft?.group && !S.history.some(entry => entry.type === 'recolor');
     const weights = recolorWeightKey();
     if (photoProtectionMask && photoProtectionStats(weights).blocked === S.recolor.count) {
       toast('当前范围全部受保护，已保留原先的画面');
       return;
     }
-    const anchor = currentPaintLightAnchor();
-    let references = paintMode ? (anchor?.references || recolorReferences(weights)) : null;
-    if (paintMode && !references && ColorRangeRecolor.buildPaintReferencesAsync) {
-      const request = recolorRequest, version = recolorImageVersion;
-      const cancelled = function () {
-        return applyId !== applySequence || request !== recolorRequest || version !== recolorImageVersion || weights !== recolorWeightKey() ||
-          S.recolor.transferMode !== 'paint' || currentPaintColor() !== color || protection !== photoProtectionRevision || S.transparent || S.processing ||
-          (S.drag && S.drag.type === 'recolorRepair');
-      };
-      references = await prepareRecolorReferences(weights, cancelled);
-      if (!references || cancelled()) return;
-    }
     const materialBefore = S.recolor.materialWeights;
     const referenceBefore = S.recolor.materialReferenceY;
-    let nextMaterial = paintMode ? S.recolor.pendingMaterialWeights : materialBefore;
-    let nextMaterialCount = S.recolor.pendingMaterialCount;
-    if (paintMode && nextMaterial && photoProtectionBounds) {
-      nextMaterial = nextMaterial.slice();
-      const m = photoProtectionBounds;
-      for (let y = m.y0; y <= m.y1; y++) for (let p = y*S.W+m.x0; p <= y*S.W+m.x1; p++) {
-        if (!photoProtectionMask[p]) continue;
-        const pending = nextMaterial[p];
-        const retained = Math.max(materialBefore?.[p] || 0, protectedWeight(p, pending));
-        nextMaterialCount += Number(!!retained) - Number(!!pending);
-        nextMaterial[p] = retained;
-      }
-    }
     const automatic = recolorPaint?.automatic || recolorPaint;
     const edgeSamples = peekRecolorField(automatic, 'edgeSamples');
-    const automaticWeights = paintMode && S.recolor.editedMask ? peekRecolorField(automatic, 'weights') : undefined;
-    const settings = [S.recolor.target, color, S.recolor.transferMode, S.recolor.coverage, S.recolor.paintReferenceY];
-    const source = S.recolorImage.data, selection = { weights, surfaceWeights: weights, count: S.recolor.count, edgeSamples, automaticWeights };
+    const settings = [S.recolor.target, color, S.recolor.transferMode, S.recolor.coverage, protection, filterExposure];
+    const source = S.recolorImage.data, selection = { weights, surfaceWeights: weights, count: S.recolor.count, edgeSamples };
     const requestId = recolorRequest, imageVersion = recolorImageVersion;
     const cancelled = () => applyId !== applySequence || requestId !== recolorRequest || imageVersion !== recolorImageVersion ||
       weights !== recolorWeightKey() || color !== currentPaintColor() || protection !== photoProtectionRevision || settings[2] !== S.recolor.transferMode || activeFilterExposure() !== filterExposure || S.transparent || S.processing;
     if (cancelled()) return;
-    settings.push(protection, anchor?.encoded, filterExposure);
     const confirmedPreview = !!writePreview && frame === previewFrame && frame?.request === recolorPreviewRequest &&
       !recolorPreviewTimer && settings.every((value, i) => value === frame.settings[i]);
     if (writePreview && !confirmedPreview) {
@@ -7977,12 +7661,10 @@
     }
     const usePreview = confirmedPreview || (previewFrame?.version === recolorImageVersion && previewFrame.weights?.deref() === weights &&
       previewFrame.hasEdges === !!edgeSamples && previewFrame.edges?.deref() === (edgeSamples || undefined) &&
-      (!paintMode || (previewFrame.references?.deref() === (references || undefined) &&
-        previewFrame.automaticWeights?.deref() === automaticWeights)) &&
       settings.every((value, i) => value === previewFrame.settings[i]));
-    const trackCoats = paintMode || !!S.recolor.paintCoats;
+    const trackCoats = hdFilter || !!S.recolor.paintCoats;
     S.recolor.timings.historyReservationBytes = selection.count * (12 + (trackCoats ? 12 : 0)) +
-      (paintMode && !S.recolor.paintCoats ? weights.length * 4 : 0);
+      (hdFilter && !S.recolor.paintCoats ? weights.length * 4 : 0);
     if (!canAllocateProjectBytes(S.recolor.timings.historyReservationBytes)) {
       setRecolorStatus('本次改色需要的撤销记录超过当前内存预算', 'warn');
       updateRecolorUI();
@@ -7999,32 +7681,30 @@
       const initial = new Uint8Array(S.W * S.H);
       correction = { id: applyId, W: S.W, H: S.H, original: S.srcData.data, before: source.slice(),
         appliedWeights: initial, correctedReferences: new Uint16Array(initial.length),
-        mode: settings[2], paintFinish: true, paintShape: true, filterExposure, target: settings[0], replacement, coverage: settings[3], paintReferenceY: settings[4],
-        paintReferences: references, fixedLightReference: !!anchor, edgeSamples, automaticWeights, materialBefore,
-        coatsBefore: priorCoats?.slice(), regionMask: recolorRestricted() ? recolorSearchRegion() : null,
-        replacePhotoPaint: !!photoPartDraft?.restored, material: nextMaterial, active: true };
+        mode: 'color-filter', hdFilter, filterExposure, target: settings[0], replacement, coverage: settings[3],
+        edgeSamples, coatsBefore: priorCoats?.slice(), regionMask: recolorRestricted() ? recolorSearchRegion() : null, active: true };
     }
     const changes = trackCoats ? ProjectPersistence.coatChangeList() : null;
-    if (paintMode) selection.weights = paintWriteWeights(weights, replacement, changes, correction?.appliedWeights);
-    else if (correction) {
+    const regionMask = recolorRestricted() ? recolorSearchRegion() : null;
+    if (correction || hdFilter) {
       const read = weights.get ? p => weights.get(p) : p => weights[p];
       selection.weights = { length: weights.length, get(p) {
         const weight = read(p);
-        if (weight && source[p * 4 + 3] >= 8) correction.appliedWeights[p] = protectedWeight(p, weight);
+        if (weight && source[p * 4 + 3] >= 8 && (!regionMask || regionMask[p])) {
+          const effective = protectedWeight(p, weight);
+          if (correction) correction.appliedWeights[p] = effective;
+          if (hdFilter && effective) changes.add(p, effective, priorCoats?.[p] || 0);
+        }
         return weight;
       } };
     }
     const options = { collect: true, bounds: rect, rendered: usePreview ? S.recolorPreviewImage.data : null,
-      coverage: S.recolor.coverage, mode: S.recolor.transferMode, paintFinish: true, paintShape: true,
-      filterExposure, fixedPaintLight: !!anchor, originalData: S.srcData.data,
-      paintReferenceY: S.recolor.paintReferenceY, paintReferences: references,
-      referenceSpace: 'photo', regionMask: recolorRestricted() ? recolorSearchRegion() : null, replacePhotoPaint: !!photoPartDraft?.restored,
-      paintCoats: S.recolor.paintCoats, materialWeights: S.recolor.materialWeights };
+      mode: 'color-filter', filterExposure, originalData: S.srcData.data, referenceSpace: 'photo', regionMask };
     const transfer = opts => transferPhotoRange(source, S.W, S.H, selection,
       settings[0], replacement, opts);
     let result;
     const grouped = photoPartDraft?.group;
-    const staged = rect && (bands || photoProtectionMask || confirmedPreview || grouped && (grouped.scoped || !paintMode) ||
+    const staged = rect && (bands || photoProtectionMask || confirmedPreview || grouped ||
       (rect.x1 - rect.x0 + 1) * (rect.y1 - rect.y0 + 1) > 262144);
     if (staged) {
       const draft = { count: 0, bounds: null, idx: new Uint32Array(selection.count),
@@ -8044,16 +7724,12 @@
       if (draft.count < selection.count) for (const key of ['idx','old','new']) draft[key] = draft[key].slice(0, draft.count);
       result = draft;
     } else result = transfer(options);
-    const materialChanged = paintMode && nextMaterial && nextMaterialCount > 0 &&
-      (!materialBefore || referenceBefore !== S.recolor.paintReferenceY ||
-       S.recolor.materialCount !== nextMaterialCount ||
-       (!result.count && nextMaterial.some(function (weight, p) { return weight !== materialBefore[p]; })));
-    if (!paintMode && changes) for (const p of result.idx) {
+    if (!hdFilter && changes) for (const p of result.idx) {
       const old = S.recolor.paintCoats[p];
       if (old) changes.add(p, 0, old);
     }
     const coatChanges = changes?.finish();
-    if (!result.count && !materialChanged && !coatChanges) {
+    if (!result.count) {
       if (photoPartDraft?.restored) {
         const applied = appliedPhotoRange(weights, rect);
         cancelRecolorPending(true);
@@ -8098,9 +7774,12 @@
     restorePaintChanges(coatChanges, replacement, false);
     const entry = {
       type: 'recolor',
-      materialOld: materialBefore, materialNew: nextMaterial,
+      materialOld: materialBefore, materialNew: materialBefore,
       ...(coatChanges ? { coatChanges } : {}),
-      value: { ...(coatChanges ? { coatSwatch: replacement } : {}), materialBeforeY: referenceBefore, materialAfterY: paintMode ? S.recolor.paintReferenceY : referenceBefore, materialBeforeCount: S.recolor.materialCount, materialAfterCount: paintMode ? nextMaterialCount : S.recolor.materialCount, ...(libraryPartPaint ? { libraryPartPaint } : {}) },
+      value: { ...(coatChanges ? { coatSwatch: replacement } : {}),
+        ...(hdFilter ? { hdFilter: { target: settings[0], swatch: replacement, exposure: filterExposure } } : {}),
+        materialBeforeY: referenceBefore, materialAfterY: referenceBefore, materialBeforeCount: S.recolor.materialCount,
+        materialAfterCount: S.recolor.materialCount, ...(libraryPartPaint ? { libraryPartPaint } : {}) },
       idx: result.idx,
       old: result.old,
       new: result.new
@@ -8111,7 +7790,6 @@
     }
     appliedRepairSession = correction;
     pushHistory(entry);
-    if (paintMode) { S.recolor.materialWeights = nextMaterial; S.recolor.materialReferenceY = S.recolor.paintReferenceY; S.recolor.materialCount = nextMaterialCount; }
     S.recolor.pendingMaterialWeights = null;
     S.recolor.dirty = true;
     const targetHex = S.recolor.targetHex.toUpperCase();
@@ -8126,7 +7804,7 @@
     S.recolor.mode = 'pick';
     setRecolorStatus(
       '已应用 ' + targetHex + ' → ' + S.color.toUpperCase() + '，' +
-      result.count.toLocaleString() + ' px。' + (correction ? '可以修正这次换漆。' : '内存不足，无法保留这次换漆的修正数据。'),
+      result.count.toLocaleString() + ' px。' + (correction ? '可以修正这次改色。' : '内存不足，无法保留这次改色的修正数据。'),
       correction ? 'ok' : 'warn'
     );
     updateRecolorUI();
@@ -8134,19 +7812,6 @@
     rememberColor(S.color);
     S.recolor.timings.applyMs = performance.now() - applyStarted - outputWaitMs;
     return true;
-  }
-
-  function newMaterialGroup() {
-    closeAppliedRepair();
-    cancelRecolorPending(true);
-    const hadMaterial = !!S.recolor.materialWeights;
-    const hadTint = !!latestTintEntry()?.tintBase;
-    if (hadTint) S.recolor.tintGroup = (S.recolor.tintGroup || 0) + 1;
-    S.recolor.materialWeights = null; S.recolor.materialReferenceY = null; S.recolor.materialCount = 0; S.recolor.paintReferenceY = null;
-    S.recolor.exclusionMask = null; S.recolor.target = null; S.recolor.targetHex = '';
-    setRecolorStatus('已开始新材质组；同组零件可分次取色应用，Shift＋点击可一起补选');
-    if (hadMaterial || hadTint) markProjectDirty('新建材质组');
-    updateRecolorUI(); requestRender();
   }
 
   function resetRecolor() {
@@ -8267,7 +7932,7 @@
     if (bounds) putAppliedRepairBounds(bounds);
     if (entry.value?.repairMaterial) restoreAppliedRepairMaterial(entry, isUndo);
     S.recolor.dirty = true;
-    setRecolorStatus(isUndo ? '已撤销一笔换漆修正' : '已重做一笔换漆修正');
+    setRecolorStatus(isUndo ? '已撤销一笔改色修正' : '已重做一笔改色修正');
     updateHistoryUI();
     render();
   }
@@ -9342,8 +9007,7 @@
   }
 
   function applyCursor() {
-    if (!S.drag && !S.spaceDown && S.tool === 'recolor' && lightAnchorPickWeights) view.style.cursor = 'crosshair';
-    else if (!S.drag && S.tool === 'recolor' && S.recolor.backgroundMode) view.style.cursor = 'none';
+    if (!S.drag && S.tool === 'recolor' && S.recolor.backgroundMode) view.style.cursor = 'none';
     else if (!S.drag && S.tool === 'recolor' && correctionIntent) view.style.cursor = 'crosshair';
     else if (!S.drag && S.tool === 'recolor' && S.recolor.picking) view.style.cursor = 'copy';
     else if (!S.drag && S.tool === 'recolor') {
@@ -9414,12 +9078,6 @@
       S.drag = { type: 'pan', sx: pt.cx, sy: pt.cy, px: S.panX, py: S.panY };
       view.style.cursor = 'grabbing';
       try { view.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      return;
-    }
-    if (S.tool === 'recolor' && lightAnchorPickWeights) {
-      e.preventDefault();
-      if (e.button === 0) acceptPaintLightPoint(pt);
-      else if (e.button === 2) stopPaintLightPicking();
       return;
     }
     if (!inside) return;
@@ -9920,7 +9578,7 @@
   function updateToolTips() {
     if (!el.toolTips) return;
     let tip = TOOL_HINTS[S.tool] || '';
-    if (isTemporaryPhotoTool(S.tool) && usesRecolorDraft()) tip += ' · R 返回当前换漆选区';
+    if (isTemporaryPhotoTool(S.tool) && usesRecolorDraft()) tip += ' · R 返回当前改色选区';
     if (S.tool === 'fill') tip = 'Shift＋点击同色填充 · Alt＋点击取色 · 右键擦除填色';
     if (S.tool === 'recolor') {
       const r = S.recolor;
@@ -9928,7 +9586,7 @@
       else if (r.backgroundMode) tip = r.backgroundMode === 'protect' ? '点击要保护的地面 · Esc 取消' : '沿零件短划 · Esc 取消';
       else if (r.repairing) tip = r.repairErase ? '拖动擦除选区 · 完成修正后试色' : '拖动补选漆面 · 完成修正后试色';
       else if (r.mode !== 'pick') tip = '拖动圈定范围 · Esc 清除选区';
-      else if (r.frozen) tip = '预览换漆效果 · 可继续修正选区';
+      else if (r.frozen) tip = '预览改色效果 · 可继续修正选区';
       else tip = '点击装甲取色 · Shift＋点击追加选区';
     }
     tip = refreshBrushWriteHint() || tip;
@@ -9956,18 +9614,18 @@
     if (action.target === 'coat') {
       const hex = rgbToHex(appliedRepairSession.replacement).toUpperCase();
       const name = S.projectSwatches.find(s => s.hex.toUpperCase() === hex)?.name || hex;
-      return action.erase ? '擦掉这次漆（' + name + '），露出下层，手绘保留' : '补上这次漆（' + name + '），并校正受光';
+      return action.erase ? '擦掉这次漆（' + name + '），露出下层，手绘保留' : '补上这次漆（' + name + '），保留下方的明暗';
     }
     if (!detailLayerVisible()) return '手绘层已隐藏，显示后可落笔';
     if (action.scope.variantId) return (action.erase ? '擦除' : '画在') + action.scope.label.replace(/^仅/, '') + '的手绘，共享细节保留';
-    if (action.eraseFill) return '擦除共享手绘和填色，照片换漆保留';
+    if (action.eraseFill) return '擦除共享手绘和填色，照片改色保留';
     return action.erase ? '只擦共享手绘，下方的漆色保留' : '笔迹画在共享手绘层，所有方案都能看到';
   }
 
   function brushPointHint(action, pt) {
     const p = Math.floor(pt.y) * S.W + Math.floor(pt.x);
     if (action.target === 'detail') return !drawingWeight(p) ? '笔尖在绘画范围外，这一点不会改变' : '';
-    if (S.srcData.data[p * 4 + 3] < 8) return '笔尖是透明区域，这一点不会换漆';
+    if (S.srcData.data[p * 4 + 3] < 8) return '笔尖是透明区域，这一点不会改色';
     if (action.target === 'selection' && (recolorRestricted() && !recolorSearchRegion()?.[p] || S.recolor.exclusionMask?.[p])) return '笔尖在限定范围外或已被排除，这一点不会改变';
     if (photoProtectionMask?.[p] === 255) return '笔尖在保护区内，这一点保留原有漆色';
     if (action.target === 'coat' && action.erase && !appliedRepairSession.weights[p]) return '这里没有这次的漆，下层会保留';
@@ -10068,7 +9726,6 @@
   }
 
   function setTool(tool) {
-    if (tool !== 'recolor' && tool !== 'pan') lightAnchorPickWeights = null;
     if (paintComparison && tool !== S.tool) closePaintComparison(true);
     if (pendingPartChoice && tool !== 'recolor' && !isTemporaryPhotoTool(tool)) {
       cancelPartChoice(); updatePhotoPartControls();
@@ -10662,7 +10319,7 @@
   const WORKFLOW_META = {
     lineart: { label: '线稿配色草案', hint: '在干净的模型线稿上点击填色，比较整机配色。' },
     render3d: { label: '照片手动涂装', hint: '导入实拍或渲染图，用涂色笔上色，也可画线围住区域再填色。' },
-    recolor: { label: '照片换漆', hint: '点选装甲，预览新的漆色。' }
+    recolor: { label: '照片改色', hint: '点选装甲，预览新的漆色。' }
   };
 
   function updateWorkflowUI() {
@@ -10896,7 +10553,7 @@
       try { applied = await pendingRecolorApplication; }
       catch { applied = false; }
       if (request !== paletteCaptureRequest || generation !== loadGen || project !== S.projectOpenGen || scheme !== S.currentVariantId) return;
-      if (!applied) { toast('换漆未完成，方案尚未保存'); return; }
+      if (!applied) { toast('改色未完成，方案尚未保存'); return; }
     }
     if (S.drag?.type === 'appliedRepair' || S.drag?.type === 'paint') { toast('请先完成当前笔触再保存方案'); return; }
     if (!S.img || S.processing || S.restoreInProgress || !window.PaletteVariants) return;
@@ -11107,7 +10764,7 @@
   const hdPhotoCancel = $('#hdPhotoCancel'), hdPhotoFile = $('#hdPhotoFile');
 
   function hdPhotoCoat() {
-    if (!hdOriginal || S.workflow !== 'recolor' || S.renderMode !== '3d') throw new Error('请打开超过工作图尺寸的照片换漆工程');
+    if (!hdOriginal || S.workflow !== 'recolor' || S.renderMode !== '3d') throw new Error('请打开超过工作图尺寸的照片改色工程');
     if (S.processing || S.restoreInProgress || S.drag || S.recolor.maskPending) throw new Error('请等当前编辑完成后再导出');
     if (S.recolor.previewOn || paintAssists.pending()) throw new Error('请先完成或关闭当前预览');
     if (variantDetails.get(S.currentVariantId)?.count)
@@ -11117,10 +10774,10 @@
     const layers = S.history.filter(item => item.type === 'recolor' && !item.repairData);
     const entry = layers[0];
     if (layers.length !== 1 || !entry.coatChanges || !S.recolor.paintCoats || entry.tintBase || entry.patches)
-      throw new Error('原图尺寸导出仅支持一次独立照片喷漆及其修正，请使用常规导出保留其他编辑');
+      throw new Error('原图尺寸导出仅支持一次独立照片改色及其修正，请使用常规导出保留其他编辑');
     const raw = S.srcData.data, painted = S.recolorImage.data, coats = S.recolor.paintCoats;
     const swatch = entry.value?.coatSwatch;
-    if (!Number.isInteger(swatch)) throw new Error('工程缺少喷漆色卡');
+    if (!Number.isInteger(swatch)) throw new Error('工程缺少改色的目标色');
     let touched = 0;
     for (let p = 0; p < coats.length; p++) {
       const coat = coats[p], k = p * 4;
@@ -11128,42 +10785,23 @@
         if ((coat & 0xffffff) !== swatch) throw new Error('原图尺寸导出暂不能重建多种漆色层');
         touched++;
       } else if (raw[k] !== painted[k] || raw[k + 1] !== painted[k + 1] || raw[k + 2] !== painted[k + 2])
-        throw new Error('工程含有无法识别成单部位喷漆的改色');
+        throw new Error('工程含有无法识别成单部位改色的改色');
     }
     for (let i = 0; i < entry.idx.length; i++) {
       const k = 4 * entry.idx[i];
       if ((entry.old[i] & 0xffffff) !== recolorPack(raw[k], raw[k + 1], raw[k + 2]))
-        throw new Error('第一次可见的喷漆下方已有其他改色，请使用常规导出');
+        throw new Error('本次改色下方已有其他改色，请使用常规导出');
     }
-    if (!touched) throw new Error('请先应用一处照片喷漆');
+    if (!touched) throw new Error('请先应用一处照片改色');
     return { entry, raw, coats, swatch };
   }
 
-  async function prepareHdPhotoWork(input, signal) {
-    const { entry, raw, coats, swatch } = input;
-    const coverage = Uint8Array.from(coats, (coat, p) => protectedWeight(p, coat >>> 24));
-    const live = appliedRepairSession?.entry === entry && appliedRepairSession.active ? appliedRepairSession : null;
-    const regionMask = live?.regionMask || null;
-    const referenceY = live?.paintReferenceY ?? entry.value?.materialAfterY ?? S.recolor.materialReferenceY;
-    const map = live?.paintReferences || await ColorRangeRecolor.buildPaintReferencesAsync(raw, S.W, S.H, coverage,
-      { referenceSpace: 'photo', regionMask, isCancelled: () => signal.aborted });
+  function prepareHdPhotoWork({ entry, raw, coats, swatch }, signal) {
     signal.throwIfAborted();
-    const readRef = map?.get ? p => map.get(p) : p => map?.[p] || 0;
-    const reference = Uint16Array.from(coverage, (weight, p) => weight ? readRef(p) : 0);
-    if (live?.correctedReferences) {
-      for (let p = 0; p < reference.length; p++) {
-        if (live.correctedReferences[p]) reference[p] = live.correctedReferences[p] - 1;
-      }
-    } else {
-      for (const edit of S.history) if (edit.repairData) {
-        for (let i = 0; i < edit.idx.length; i++) {
-          const fixed = edit.repairData[i * 4 + 1] >>> 8 & 65535;
-          if (fixed) reference[edit.idx[i]] = fixed - 1;
-        }
-      }
-    }
-    return { W: S.W, H: S.H, coverage, reference, referenceY, swatch, target: live?.target, original: raw,
-      referenceSource: live ? 'live' : 'reconstructed' };
+    const filter = entry.value?.hdFilter;
+    return { W: S.W, H: S.H, original: raw, painted: S.recolorImage.data.slice(),
+      coverage: Uint8Array.from(coats, coat => coat >>> 24), swatch, target: filter?.target,
+      mode: filter ? 'color-filter' : 'baked', filterExposure: filter?.exposure };
   }
 
   /* 原片校验失败时用人话说明，并允许重新选择原片；不要直接抛出技术错误或生成错误的 PNG。 */
@@ -11184,7 +10822,7 @@
       } else try {
         PhotoHDExport.assertDimensions(hdOriginal?.width, hdOriginal?.height);
         hdPhotoCoat();
-        message = hdOriginal.file ? '原片已关联，将重建已应用的单部位喷漆。' : '请选择工程最初使用的原片。';
+        message = hdOriginal.file ? '原片已关联，将重建已应用的单部位改色。' : '请选择工程最初使用的原片。';
       } catch (error) { message = hdPhotoFriendlyMessage(error.message); disabled = true; }
     }
     hdPhotoStatus.textContent = message || '';
@@ -11217,17 +10855,17 @@
     const documentSource = hdOriginal;
     const controller = hdPhotoOperation = new AbortController(), signal = controller.signal;
     hdPhotoProgress.value = 0;
-    updateHdPhotoDialog('核对原片并准备受光参考…');
+    updateHdPhotoDialog('核对原片与已应用的改色…');
     let output, message;
     try {
       const input = hdPhotoCoat();
       if (!canAllocateProjectBytes(PhotoHDExport.extraBytes(documentSource.width, documentSource.height, S.W, S.H)))
         throw new Error('原图导出预计超过当前内存预算，请用常规导出');
       const image = await PhotoHDExport.attach(documentSource.file, documentSource, { W: S.W, H: S.H, original: input.raw }, signal);
-      const work = await prepareHdPhotoWork(input, signal);
+      const work = prepareHdPhotoWork(input, signal);
       const originalName = (S.name || '涂装').replace(/\.[^.]+$/, '').slice(0, 40) || '涂装';
-      hdPhotoStatus.textContent = work.referenceSource === 'live' ? '正在分块重建原图尺寸 PNG…'
-        : '正在根据工程重算受光，对照常规导出核对旧工程的成色…';
+      hdPhotoStatus.textContent = work.mode === 'color-filter' ? '正在按已应用的滤镜参数分块重建原尺寸 PNG…'
+        : '正在将旧工程已应用的颜色还原到原片细节…';
       output = await PhotoHDExport.render(image, work, { signal, onProgress: (done, all) => { hdPhotoProgress.value = done / all; } });
       const filename = originalName + '-原图尺寸.png';
       signal.throwIfAborted();
@@ -12149,23 +11787,13 @@
     $('#protectBackgroundHere').addEventListener('click', () => toggleBackgroundMode('protect'));
     $('#keepPhotoPart').addEventListener('click', () => toggleBackgroundMode('keep'));
     el.recolorScope.addEventListener('change', function (event) { setRecolorScope(event.target.value); });
-    $('#recolorNewMaterial').addEventListener('click', newMaterialGroup);
     $('#recolorEdgeExpand').addEventListener('change', function (event) {
       if (S.recolor.frozen) return updateRecolorUI();
       S.recolor.edgeExpand = clamp(+event.target.value || 0, 0, 5);
       if (S.recolor.target != null) refreshRecolorSelection();
       markProjectDirty('调整边缘补选');
     });
-    $('#recolorTransferMode').addEventListener('change', function (event) {
-      setPhotoTransferStyle(event.target.value);
-      lightAnchorPickWeights = null;
-      updateRecolorUI();
-      queueCompareCrops();
-      if (S.recolor.previewOn) scheduleRecolorPreview(0);
-      markProjectDirty('调整改色方式');
-    });
     $('#recolorFilterExposure').addEventListener('input', function (event) {
-      if (S.recolor.transferMode !== 'color-filter') return;
       S.recolor.filterExposure = normalizeFilterExposure(event.target.valueAsNumber);
       syncFilterExposure();
       queueCompareCrops();
@@ -12174,7 +11802,6 @@
       if (recolorWeightKey() && !S.transparent && !recolorPreviewTimer) scheduleRecolorPreview(40);
     });
     $('#recolorFilterExposure').addEventListener('change', () => {
-      if (S.recolor.transferMode !== 'color-filter') return;
       markProjectDirty('调整滤镜明暗');
       if (recolorWeightKey() && !S.transparent && recolorPreviewTimer) scheduleRecolorPreview(0);
     });
@@ -12311,10 +11938,6 @@
     }
     bindDiameter(el.recolorRepairDiameter, el.recolorRepairDiameterVal, changeRecolorRepairDiameter);
     el.recolorPreviewBtnBar.addEventListener('click', previewRecolor);
-    $('#paintLightAnchorPick').addEventListener('click', togglePaintLightPicking);
-    $('#paintLightAnchorAuto').addEventListener('click', () => {
-      stopPaintLightPicking(); restoreAutoPaintLight(); updateRecolorBar();
-    });
     bindPaintComparison();
     el.recolorApplyBtnBar.addEventListener('click', () => applyRecolor());
     el.recolorResetBtn.addEventListener('click', resetRecolor);
@@ -12626,9 +12249,6 @@
       // 选择性改色：Esc 先退出进行中的操作，再清除已完成的区域。
       if (k === 'escape') {
         if (cancelStraightRepairAnchor()) { e.preventDefault(); return; }
-        if (lightAnchorPickWeights) {
-          e.preventDefault(); stopPaintLightPicking(); return;
-        }
         if (appliedRepairMode) {
           e.preventDefault();
           if (S.drag?.type === 'appliedRepair') endAppliedRepairStroke(true);
@@ -12956,10 +12576,9 @@
       preview: previewRecolor,
       apply: applyRecolor,
       reset: resetRecolor,
-      newMaterialGroup: newMaterialGroup,
       setMode: setRecolorMode,
       setScope: setRecolorScope,
-      setTransferMode: function (mode) { setPhotoTransferStyle(mode); updateRecolorUI(); if (S.recolor.previewOn) return renderRecolorPreview(); },
+      setTransferMode: () => 'color-filter',
       clearRegion: clearRecolorRegion,
       cancel: function () { cancelRecolorPending(false); },
       appliedRepair: function () { return appliedRepairSession?.active ? appliedRepairSession : null; },

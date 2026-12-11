@@ -76,7 +76,6 @@ async function workflow(browser, url, mode) {
     await page.evaluate(async scale => {
       await __paint.recolor.setScope('global');
       await __paint.recolor.setTolerance(110);
-      __paint.recolor.setTransferMode('color-filter');
       __paint.setColor('#7A443C');
       __paint.recolor.sample(250 * scale, 130 * scale);
     }, scale);

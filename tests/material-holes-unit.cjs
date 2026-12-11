@@ -122,14 +122,14 @@ async function selection(surface, features, extra = {}) {
   const originalData = Uint8ClampedArray.of(175, 175, 175, 255, 175, 175, 175, 255, 20, 30, 40, 255);
   const current = originalData.slice();
   const weights = Uint8Array.of(255, 127, 0);
-  const opts = { mode: 'paint', paintReferenceY: 175, originalData, collect: true };
+  const opts = { mode: 'color-filter', originalData, collect: true };
   const apply = target => selectiveColorTransfer(current, 3, 1, weights, target, '#808080', opts);
-  const first = apply('#bbbbbb');
+  const first = apply('#afafaf');
   assert.equal(first.count, 2);
   assert.deepEqual([...first.old], [0xafafaf, 0xafafaf]);
-  assert.deepEqual([...first.new], [0x808080, 0x989898]);
-  assert.equal(apply('#eeeeee').count, 0);
-  assert.deepEqual([...current], [128, 128, 128, 255, 152, 152, 152, 255, 20, 30, 40, 255]);
+  assert.deepEqual([...first.new], [0x808080, 0x9a9a9a]);
+  assert.equal(apply('#afafaf').count, 0);
+  assert.deepEqual([...current], [128, 128, 128, 255, 154, 154, 154, 255, 20, 30, 40, 255]);
 
   const large = 1500;
   const largeImage = new Uint8ClampedArray(large * large * 4).fill(175);

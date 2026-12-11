@@ -1,4 +1,4 @@
-/* Single-coat rendering from an independently verified photo. */
+/* Render one applied photo edit from its independently verified original. */
 (function (global) {
   'use strict';
 
@@ -59,48 +59,86 @@
     return { near, low, fraction };
   }
 
+  const linear = Float64Array.from({ length: 256 }, (_, i) => {
+    const s = i / 255;
+    return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
+  });
+
+  function addLinearDifference(value, before, after) {
+    if (before === after) return value;
+    const v = limit(linear[value] + linear[after] - linear[before], 0, 1);
+    return Math.round(255 * (v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055));
+  }
+
   function renderStrip(source, W, H, readTop, first, end, work, axes) {
-    const stripHeight = source.length / (W * 4), N = W * stripHeight;
-    const columns = axes?.columns || stripAxis(W, work.W), rows = axes?.rows || stripAxis(H, work.H);
-    const sw = work.W, sh = work.H;
-    const weights = new Uint8Array(N), references = new Uint16Array(N);
-    const weight = p => work.protection?.[p] ? 0 : work.coverage[p];
-    const fallback = Math.round(256 * (work.referenceY || 128));
+    const sw = work.W, sh = work.H, stripHeight = source.length / (W * 4);
+    const columns = axes?.columns || stripAxis(W, sw), rows = axes?.rows || stripAxis(H, sh);
     const cut0 = (first - readTop) * W, cut1 = (end - readTop) * W;
-    for (let p = cut0; p < cut1; p++) {
-      const x = p % W, y = readTop + (p / W | 0), nearest = rows.near[y] * sw + columns.near[x];
-      const own = weight(nearest);
-      if (!own) continue;
-      const top = rows.low[y] * sw, bottom = Math.min(sh - 1, rows.low[y] + 1) * sw;
-      const left = columns.low[x], right = Math.min(sw - 1, left + 1);
-      const fx = columns.fraction[x], fy = rows.fraction[y];
-      const upper = weight(top + left) * (1 - fx) + weight(top + right) * fx;
-      const lower = weight(bottom + left) * (1 - fx) + weight(bottom + right) * fx;
-      // A filled working pixel remains filled. Interpolate recorded partial
-      // coverage without introducing an extra soft band into the solid coat.
-      weights[p] = own === 255 ? 255 : Math.round(upper * (1 - fy) + lower * fy);
-      // A reference belongs to the same working-photo material cell as the
-      // selected pixel. Do not average across nearby lettering or folds.
-      references[p] = work.reference?.[nearest] || fallback;
+    const baked = work.mode === 'baked';
+    const out = new Uint8ClampedArray(source.subarray(4 * cut0, 4 * cut1));
+    if (!baked) {
+      // Contour fitting reads up to five neighbouring rows. Supply coverage across
+      // the full read halo and publish only the centre stripe.
+      const weights = new Uint8Array(stripHeight * W);
+      for (let row = 0; row < stripHeight; row++) {
+        const y = readTop + row, near = rows.near[y] * sw, top = rows.low[y] * sw;
+        const bottom = Math.min(sh - 1, rows.low[y] + 1) * sw, fy = rows.fraction[y];
+        for (let x = 0; x < W; x++) {
+          const own = work.coverage[near + columns.near[x]], p = row * W + x;
+          if (own === 0 || own === 255) { weights[p] = own; continue; }
+          const left = columns.low[x], right = Math.min(sw - 1, left + 1), fx = columns.fraction[x];
+          const upper = work.coverage[top + left] * (1 - fx) + work.coverage[top + right] * fx;
+          const lower = work.coverage[bottom + left] * (1 - fx) + work.coverage[bottom + right] * fx;
+          weights[p] = Math.round(upper * (1 - fy) + lower * fy);
+        }
+      }
+      ColorRangeRecolor.selectiveColorTransfer(source, W, stripHeight, { weights, surfaceWeights: weights },
+        work.target, work.swatch, { mode: 'color-filter', filterExposure: work.filterExposure,
+          referenceSpace: 'photo', originalData: source, out,
+          patchBounds: { x0: 0, x1: W - 1, y0: first - readTop, y1: end - readTop - 1 } });
     }
-    const out = new Uint8ClampedArray((cut1 - cut0) * 4);
-    ColorRangeRecolor.selectiveColorTransfer(source, W, stripHeight, { weights }, work.target || 0x808080,
-      work.swatch, { mode: 'paint', referenceSpace: 'photo', originalData: source,
-        paintReferences: references, paintReferenceY: work.referenceY, out,
-        patchBounds: { x0: 0, x1: W - 1, y0: first - readTop, y1: end - readTop - 1 } });
+
+    // Old coats own final pixels only. For new filters keep any difference from the
+    // working replay (e.g. a hand-erased matte) without applying its coverage twice.
+    const basis = baked ? work.original : work.replay;
+    if (basis && work.painted) {
+      for (let y = first, i = 0; y < end; y++) {
+        const near = rows.near[y] * sw;
+        for (let x = 0; x < W; x++, i += 4) {
+          const p = near + columns.near[x];
+          if (!work.coverage[p] || out[i + 3] < 8) continue;
+          for (let c = 0; c < 3; c++) out[i+c] = addLinearDifference(out[i+c], basis[4*p+c], work.painted[4*p+c]);
+        }
+      }
+    }
     return out;
+  }
+
+  async function workingFilterReplay(work, signal) {
+    const { W, H, original } = work, replay = new Uint8ClampedArray(original.length);
+    const axes = { columns: stripAxis(W, W), rows: stripAxis(H, H) };
+    for (let y = 0; y < H; y += tileRows) {
+      signal.throwIfAborted();
+      const end = Math.min(H, y + tileRows), top = Math.max(0, y - haloRows);
+      const source = original.subarray(top * W * 4, Math.min(H, end + haloRows) * W * 4);
+      replay.set(renderStrip(source, W, H, top, y, end, work, axes), y * W * 4);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return replay;
   }
 
   function extraBytes(W, H, workW, workH) {
     // Decoded source and full output canvas. Readback, mapped coverage and
-    // reference, output patch and ImageData are bounded by a single strip.
-    return 8 * W * H + W * (tileRows + haloRows * 2) * 15 + 7 * workW * workH;
+    // output patch and ImageData are bounded by a single strip. Working pixels, coverage and replay are retained.
+    return 8 * W * H + W * (tileRows + haloRows * 2) * 15 + 9 * workW * workH;
   }
 
   async function render(image, work, options) {
     const W = image.naturalWidth, H = image.naturalHeight;
     const { signal, onProgress, rows = tileRows } = options;
     assertDimensions(W, H);
+    signal.throwIfAborted();
+    if (work.painted && work.mode === 'color-filter') work = { ...work, replay: await workingFilterReplay(work, signal) };
     signal.throwIfAborted();
     const canvas = makeCanvas(W, H), ctx = canvas.getContext('2d');
     const buffered = makeCanvas(W, Math.min(H, rows + haloRows * 2));

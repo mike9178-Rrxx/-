@@ -18,8 +18,8 @@ const selection = { weights, edgeSamples: edges };
 const pixel = (rgba, p) => rgba.slice(p * 4, p * 4 + 4);
 const pack = (rgba, p) => (rgba[p * 4] << 16) | (rgba[p * 4 + 1] << 8) | rgba[p * 4 + 2];
 
-for (const mode of ['paint', 'color-filter']) {
-  const options = { mode, coverage: 70, paintReferenceY: 111, originalData: original, collect: true };
+for (const mode of ['color-filter']) {
+  const options = { mode, coverage: 70, originalData: original, collect: true };
   const render = (image, mask, color, opts = options) =>
     transfer(image, width, 1, mask, target, color, opts);
   const direct = base.slice(), repeated = base.slice();

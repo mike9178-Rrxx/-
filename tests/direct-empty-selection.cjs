@@ -64,7 +64,7 @@ const path = require('node:path');
     const encoded = kind => page.evaluate(kind => ProjectPersistence.encodeBytes(__paint.state[kind].data),kind);
     const maskBytes = () => page.evaluate(() => ProjectPersistence.encodeBytes(__paint.state.recolor.weights));
     const manualMask = await maskBytes();
-    await page.evaluate(mode => {__paint.recolor.setTransferMode(mode); __paint.setColor('#101354');}, process.env.PAINT_TEST_TRANSFER || 'color-filter');
+    await page.evaluate(() => __paint.setColor('#101354'));
     await page.evaluate(() => __paint.recolor.preview());
     await page.waitForFunction(() => __paint.state.recolor.previewCount === 6);
     const pixels = kind => page.evaluate(kind => {

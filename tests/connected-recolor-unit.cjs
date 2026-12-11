@@ -62,7 +62,7 @@ async function main() {
   const weights = Uint8Array.of(255, 255, 255, 255);
   const replacement = '#1C4F9C';
   recolor.selectiveColorTransfer(out, 4, 1, weights, options.target, replacement, {
-    mode: 'paint', coverage: 70
+    mode: 'color-filter', coverage: 70
   });
   const rgbDistance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   assert.ok(rgbDistance(out.slice(0, 3), [28, 79, 156]) <= 3, 'sample reaches the replacement paint color');
@@ -70,14 +70,14 @@ async function main() {
   assert.ok(luminance(4) < luminance(0) && luminance(0) < luminance(8));
   assert.deepEqual([...out.slice(12)], transparent);
 
-  recolor.selectiveColorTransfer(gradual, 91, 1, bounded, options.target, replacement, { mode: 'paint' });
+  recolor.selectiveColorTransfer(gradual, 91, 1, bounded, options.target, replacement, { mode: 'color-filter' });
   for (let i = 1; i < bounded.count; i++) {
     assert.ok(gradual[i * 4 + 2] <= gradual[(i - 1) * 4 + 2], 'shading stays monotonic at the selection limit');
   }
   const pale = image([[10, 10, 10, 255], [255, 255, 255, 255]]);
-  recolor.selectiveColorTransfer(pale, 2, 1, Uint8Array.of(255, 255), '#0A0A0A', '#FEFDFB', { mode: 'paint' });
+  recolor.selectiveColorTransfer(pale, 2, 1, Uint8Array.of(255, 255), '#0A0A0A', '#FEFDFB', { mode: 'color-filter' });
   assert.deepEqual([...pale.slice(4)], [255, 255, 255, 255], 'bright replacement highlights clamp without RGB wraparound');
-  console.log('Connected selection and paint transfer passed');
+  console.log('Connected selection and filter transfer passed');
 }
 
 main().catch(error => {

@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
-const baseline = process.argv.includes('--baseline');
-require(baseline ? './material-tone-fixtures/before-recolor.cjs' : '../js/color-range-recolor.js');
+require('../js/color-range-recolor.js');
 
 const C = globalThis.ColorRangeRecolor;
 const W = 42, H = 16;
@@ -42,7 +41,7 @@ function fixture() {
 function render(data, weights, references) {
   const result = data.slice();
   C.selectiveColorTransfer(result, W, H, weights, '#D0D0D4', swatch,
-    { mode: 'paint', originalData: data, paintReferences: references });
+    { mode: 'color-filter', originalData: data, paintReferences: references });
   return result;
 }
 
@@ -63,6 +62,7 @@ function render(data, weights, references) {
 
   const reversed = faceIds.map(id => id ? 5 - id : 0);
   const afterReordered = await C.buildPaintReferencesAsync(data, W, H, weights, { faceIds: reversed });
+  assert.deepEqual(afterReordered, references, 'owner numbering cannot change the reference map');
   assert.deepEqual(render(data, weights, afterReordered), result, 'owner numbering cannot change the final result');
 
   const supplemented = weights.slice();

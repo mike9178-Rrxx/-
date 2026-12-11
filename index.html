@@ -26,11 +26,11 @@
     <nav class="workflow-sec" aria-labelledby="workflowTitle">
       <div class="sr-only">
         <h2 id="workflowTitle">工作流</h2>
-        <span class="sec-note" id="workflowStatus">照片换漆</span>
+        <span class="sec-note" id="workflowStatus">照片改色</span>
       </div>
       <div class="workflow-grid" role="group" aria-label="选择工作流">
         <button type="button" class="workflow-card active" data-workflow="recolor" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 13c2.4-2.4 5.3-6.5 7-10-3.5 1.5-7.6 4.4-10 7l3 3z M11 12c-4-1-4 2-5 5-.6 1.5-1.7 2.3-3 2.7 4.8 1.6 9.6-.4 10-4.8"/></svg>
-          <strong>照片换漆</strong>
+          <strong>照片改色</strong>
         </button>
         <button type="button" class="workflow-card" data-workflow="render3d" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10"/></svg>
           <strong>照片手动涂装</strong>
@@ -200,7 +200,7 @@
 
     <!-- 画布 -->
     <main class="canvas-workspace">
-      <div class="recolor-bar" id="recolorBar" aria-label="照片换漆工具栏" hidden>
+      <div class="recolor-bar" id="recolorBar" aria-label="照片改色工具栏" hidden>
         <div class="recolor-toolbar-row">
           <label class="scope-control"><span class="sr-only" id="recolorScopeCaption">选取范围</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg>
             <select id="recolorScope" aria-describedby="recolorScopeHint">
@@ -218,7 +218,7 @@
             <button type="button" id="recolorShowMask" aria-pressed="true" title="在原图上显示蓝色选区，不应用漆色" hidden>选区高亮</button>
             <button type="button" id="recolorSubtractBtn" aria-pressed="false" title="点击误选的零件，查看准备减去的范围" hidden>− 从选区减去</button>
             <button class="pen-act" type="button" id="recolorRepairBtnBar" aria-pressed="false" disabled>修正选区</button>
-            <button class="pen-act" type="button" id="recolorAppliedRepair" aria-pressed="false" hidden>修正这次换漆</button>
+            <button class="pen-act" type="button" id="recolorAppliedRepair" aria-pressed="false" hidden>修正这次改色</button>
           </div>
           <div class="area-controls" role="group" aria-label="圈定与扩展选区">
             <button type="button" title="矩形区域" aria-label="矩形区域" id="recolorModeRect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V4h4m3 0h3m3 0h3v4m0 3v3m0 3v3h-4m-3 0h-3m-3 0H4v-4m0-3v-3"/></svg><span>矩形区域</span></button>
@@ -519,6 +519,14 @@
                 <output class="paint-library-selected" id="paintLibrarySelected" aria-live="polite" hidden></output>
               </div>
             </div>
+            <div class="recolor-sec" id="recolorFilterExposureField">
+              <div class="field">
+                <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
+                <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" aria-describedby="recolorFilterLabHint">
+              </div>
+              <p class="hint" id="recolorFilterLabHint">0% 使用目标色的明暗，原片保留亮面与阴影。接近纯黑或纯白时，可调范围会缩小。</p>
+              <p class="hint" id="recolorFilterHint" hidden>0% 就会用上目标漆的深色；原照片仍决定零件哪里亮、哪里暗。</p>
+            </div>
             <section class="paint-library-nearest" id="paintLibraryNearest" aria-labelledby="paintLibraryNearestTitle" hidden>
               <h3 id="paintLibraryNearestTitle">最接近的 3 瓶漆</h3>
               <div id="paintLibraryMatches"></div>
@@ -577,7 +585,7 @@
             <p class="hint">点名称调出单个部位。勾选部位一起试漆，一次应用到所有勾选范围。</p>
           </details>
           <details class="panel-sec photo-parts" id="photoProtectionPanel">
-            <summary>换漆保护部位</summary>
+            <summary>改色保护部位</summary>
             <div class="variant-create-row">
               <input id="photoProtectionName" type="text" maxlength="40" placeholder="名称，如肩甲编号" aria-label="保护部位名称">
               <button type="button" class="btn ghost small" id="protectPhotoRange" disabled>保护此范围</button>
@@ -591,14 +599,6 @@
             <label class="check" id="recolorIncludeBackgroundControl" hidden><input type="checkbox" id="recolorIncludeBackground" checked><span class="box"></span>包含同色背景</label>
             <p class="hint recolor-target-hint" id="recolorTargetHint">点击画面上的装甲取色。</p>
             <label class="check" title="沿零件边界选漆面，保留连续阴影；关闭可对照旧版"><input type="checkbox" id="recolorPreciseSelection" checked><span class="box"></span>精准点选</label>
-            <label for="recolorTransferMode">改色方式</label>
-            <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="color-filter">滤镜改色</option></select>
-            <div class="field" id="recolorFilterExposureField" hidden>
-              <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
-              <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" aria-describedby="recolorFilterLabHint">
-              <p class="hint" id="recolorFilterLabHint">以目标漆的明暗为基准调节。接近纯黑或纯白时，实际能移动的明暗有限。</p>
-            </div>
-            <p class="hint" id="recolorFilterHint" hidden>0% 就会用上目标漆的深色；原照片仍决定零件哪里亮、哪里暗。</p>
             <label for="recolorEdgeExpand">边缘补选（处理像素）</label>
             <select id="recolorEdgeExpand"><option value="0">原范围</option><option value="1">补 1 像素</option><option value="2" selected>补 2 像素</option><option value="3">补 3 像素</option><option value="4">补 4 像素</option><option value="5">补 5 像素</option></select>
             <div class="field">
@@ -624,7 +624,7 @@
             <p class="hint" id="recolorSelectedPixels" role="status" hidden></p>
             <div class="field">
               <div class="field-top"><label for="recolorCoverage">明暗选取范围</label><span id="recolorCoverageVal">70</span></div>
-              <input type="range" id="recolorCoverage" min="0" max="100" step="1" value="70" title="调整同种漆面中参与换漆的明暗范围">
+              <input type="range" id="recolorCoverage" min="0" max="100" step="1" value="70" title="调整同种漆面中参与改色的明暗范围">
             </div>
 
             <label class="check recolor-restrict" id="recolorRestrictControl" title="让单块装甲选取遵守矩形或套索边界">
@@ -652,7 +652,6 @@
             <pre class="recolor-debug" id="recolorDebugInfo" hidden aria-live="polite"></pre>
 
             <div class="btn-row recolor-actions">
-              <button class="btn ghost small" id="recolorNewMaterial" title="结束当前材质组并保留已应用的换漆">新建材质组</button>
               <button class="btn ghost small" id="recolorResetBtn" disabled>重置改色</button>
             </div>
             <div class="btn-row recolor-repair-actions">
@@ -773,11 +772,6 @@
 
       </div>
       <div class="paint-actions">
-        <div id="paintLightAnchorTools" hidden>
-          <button type="button" id="paintLightAnchorPick" aria-pressed="false" aria-describedby="paintLightAnchorHint">指定受光参考</button>
-          <button type="button" id="paintLightAnchorAuto" hidden>恢复自动</button>
-          <span id="paintLightAnchorHint" role="status"></span>
-        </div>
         <div class="paint-feedback" aria-live="polite">
           <button type="button" id="paintCompareOpen" aria-controls="paintComparePanel" disabled>比较漆色</button>
           <span class="recolor-preview-state" id="recolorPreviewState" role="status" hidden>正在预览 · 尚未应用</span>
@@ -828,7 +822,7 @@
 </dialog>
 <dialog class="file-dialog" id="hdPhotoDialog" aria-labelledby="hdPhotoTitle" aria-describedby="hdPhotoStatus">
   <h2 id="hdPhotoTitle">原图尺寸导出</h2>
-  <p class="hint">需要重新选择当时导入的那张原片，系统会校验尺寸和内容是否一致；导出可能需要几秒。仅支持一次独立照片喷漆。</p>
+  <p class="hint">需要重新选择当时导入的那张原片，系统会校验尺寸和内容是否一致；导出可能需要几秒。仅支持一次独立照片改色及其修正。</p>
   <p id="hdPhotoStatus" role="status"></p>
   <progress id="hdPhotoProgress" value="0" max="1" aria-label="原图导出进度" hidden></progress>
   <fieldset aria-label="原图尺寸导出方式">
@@ -891,7 +885,6 @@
 <script src="js/color-range-recolor.js"></script>
 <script src="js/recolor-correction.js"></script>
 <script src="js/recolor-edge-brush.js"></script>
-<script src="js/paint-light-anchor.js"></script>
 <script src="js/recolor-subtract.js"></script>
 <script src="js/recolor-range-job.js"></script>
 <script src="js/project-persistence.js"></script>

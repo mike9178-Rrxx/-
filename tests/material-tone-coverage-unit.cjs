@@ -35,7 +35,7 @@ const pick = opts => C.buildConnectedSelectionAsync(source, W, H, {
   assert.equal((await pick({ exclusionMask: excluded })).weights[glint], 0, 'manual exclusion remains authoritative');
   const output = source.slice();
   C.selectiveColorTransfer(output, W, H, filled, target, '#7541A7', {
-    mode: 'paint', originalData: source, paintReferenceY: filled.paintReferenceY
+    mode: 'color-filter', originalData: source
   });
   for (const p of [decal, line, opening, at(84, 34)]) {
     assert.deepEqual(output.slice(p * 4, p * 4 + 4), source.slice(p * 4, p * 4 + 4));

@@ -1,15 +1,13 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 require(require.main === module && process.argv[2] ? path.resolve(process.argv[2]) : '../js/color-range-recolor.js');
-const { buildPaintReferencesAsync, selectiveColorTransfer } = globalThis.ColorRangeRecolor;
+const { buildPaintReferencesAsync } = globalThis.ColorRangeRecolor;
 
 const W = 72, H = 18, split = 36;
 const at = (x, y = 9) => y * W + x;
 const mask = new Uint8Array(W * H).fill(255);
 const faces = mask.map((_, p) => p % W < split ? 1 : 2);
 const linear = c => c <= 10 ? c / 3294.6 : ((c / 255 + .055) / 1.055) ** 2.4;
-const light = (bytes, p) => .2126 * linear(bytes[4*p]) + .7152 * linear(bytes[4*p+1]) +
-  .0722 * linear(bytes[4*p+2]);
 
 function original(seam) {
   const data = new Uint8ClampedArray(W * H * 4);
@@ -31,11 +29,6 @@ async function deepShadow() {
   const dark = at(split-4), lit = at(split+4);
   const control = await buildPaintReferencesAsync(source, W, H, mask.map((v,p) => faces[p] === 2 ? v : 0));
   assert.equal(refs[dark], control[lit], 'a low-chroma shadow follows the supported lit body of the same material');
-  for (const swatch of ['#8058A8', '#BBC6CF']) {
-    const output = source.slice();
-    selectiveColorTransfer(output, W, H, mask, '#003044', swatch, { mode:'paint', paintReferences:refs });
-    assert.ok(light(output, dark) < light(output, lit), 'the covered shadow stays darker for ' + swatch);
-  }
   const seam = original(true);
   const separate = await buildPaintReferencesAsync(seam, W, H, mask, { faceIds: faces });
   assert.notEqual(separate[dark], separate[lit], 'flat contact alone cannot merge unsupported surface references');
@@ -71,22 +64,11 @@ async function coloredMaterialAndReflection(referenceSpace) {
     data.set([...rgb, 255], 4 * p);
   }
   const refs = await buildPaintReferencesAsync(data, W, H, weights, { faceIds: owners, referenceSpace });
-  const [shade, bevel, lit, glint, insert] = [10, 24, 36, 41, 58].map(x => at(x));
+  const [shade, bevel, lit, insert] = [10, 24, 36, 58].map(x => at(x));
   assert.equal(refs[shade], refs[bevel]);
   assert.equal(refs[shade], refs[lit], 'the occluded and normally lit amber paint share diffuse exposure');
   assert.notEqual(refs[lit], refs[insert], 'the blue insert keeps its own material reference');
-  for (const swatch of ['#934672', '#C4CBD9']) {
-    const output = data.slice();
-    selectiveColorTransfer(output, W, H, weights, '#945E46', swatch, { mode: 'paint', paintReferences: refs });
-    const levels = [shade, bevel, lit, glint].map(p => light(output,p));
-    assert.ok(levels.every((value,i) => !i || value > levels[i-1]), 'lit amber, bevel, occlusion and reflection keep their order');
-    const mid = Buffer.from(swatch.slice(1), 'hex');
-    assert.ok(mid.every((channel,i) => Math.abs(channel - output[4*lit+i]) <= 1), 'normal diffuse paint reaches the swatch');
-    for (let p = 0; p < weights.length; p++) {
-      if (owners[p] !== 2 || light(data, p) >= light(data, glint)) continue;
-      assert.ok(light(output, p) < levels[3], 'only the source reflection reaches the glint level');
-    }
-  }
+
 }
 
 async function partialClipping(base, front = 'smooth', referenceSpace) {
@@ -105,7 +87,7 @@ async function partialClipping(base, front = 'smooth', referenceSpace) {
     data.set([...rgb, 255],4 * at(x,y));
   }
   const refs = await buildPaintReferencesAsync(data, W, H, mask, {faceIds:faces,referenceSpace});
-  const diffuse = at(8), boundary = at(split), bright = at(58);
+  const diffuse = at(8), bright = at(58);
   if (front === 'printed' || front === 'groove' || front === 'dyed stripe') {
     assert.notEqual(refs[diffuse], refs[bright], `${front} on ${base} keeps independent paint (${referenceSpace || 'selected faces'})`);
     return;
@@ -113,11 +95,7 @@ async function partialClipping(base, front = 'smooth', referenceSpace) {
   assert.equal(refs[diffuse], refs[bright], `${front} reflection on ${base} shares diffuse exposure (${referenceSpace || 'selected faces'})`);
   const diffuseOnly = await buildPaintReferencesAsync(data,W,H,mask.map((v,p) => faces[p] === 1 ? v : 0),{referenceSpace});
   assert.equal(refs[diffuse], diffuseOnly[diffuse], 'a broad reflection cannot displace the supported diffuse reference');
-  const output = data.slice();
-  selectiveColorTransfer(output,W,H,mask,'#888888','#74558C',{mode:'paint',paintReferences:refs});
-  assert.ok(light(output,bright) > light(output,boundary) && light(output,boundary) > light(output,diffuse), 'reflectance rises across pick owners');
-  const [r,g,b] = output.subarray(4*bright,4*bright+3);
-  assert.ok(b > r && r > g, 'the strongest source reflection retains the replacement hue');
+
 }
 
 async function smallFragment() {
@@ -150,6 +128,6 @@ async function run() {
     }
     await partialClipping([240,176,28], 'sharp',referenceSpace); // Two channels clip farther inside the reflection.
   }
-  console.log('Light fidelity PASS: near-black and midtone shadows, bright swatch, source reflection, material seam and protected region');
+  console.log('Lighting reference helper PASS: near-black and midtone shadows, reflections, material seam and protected region');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

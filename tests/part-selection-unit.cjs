@@ -7,7 +7,7 @@ async function run(f,extra={}) {const k=(f.seed[1]*f.W+f.seed[0])*4,target={r:f.
    const f=synthetic(name),r=await run(f);let fp=0,fn=0;
    for(let p=0;p<f.labels.length;p++){if(f.labels[p]===0&&r.weights[p])fp++;if(f.labels[p]===1&&!r.weights[p])fn++;}
    assert.equal(fp,0,name+' protection');assert.equal(fn,0,name+' paint coverage');
-   const src=f.data.slice(),out=src.slice();C.selectiveColorTransfer(out,f.W,f.H,r,r.target,'#1c4f9c',{mode:'paint',originalData:src,paintReferenceY:r.paintReferenceY});
+   const src=f.data.slice(),out=src.slice();C.selectiveColorTransfer(out,f.W,f.H,r,r.target,'#1c4f9c',{mode:'color-filter',originalData:src});
    for(let p=0;p<f.labels.length;p++)if(!f.labels[p])assert.deepEqual(out.slice(p*4,p*4+4),src.slice(p*4,p*4+4));
  }
  // The material-group browser fixture: two-pixel chips are enclosed noise,
@@ -60,7 +60,7 @@ async function run(f,extra={}) {const k=(f.seed[1]*f.W+f.seed[0])*4,target={r:f.
    for(const edgeExpand of [0,1,2]) {
      const repaired=await run(fixture,{coreWeights:selected.coreWeights,materialWeights:selected.materialWeights,edgeExpand});
      for(const p of seam)assert.equal(repaired.weights[p],0,'cached repair keeps diagonal seam protected');
-     const painted=data.slice();C.selectiveColorTransfer(painted,W,H,repaired,repaired.target,'#1c4f9c',{mode:'paint',originalData:data,paintReferenceY:repaired.paintReferenceY});
+     const painted=data.slice();C.selectiveColorTransfer(painted,W,H,repaired,repaired.target,'#1c4f9c',{mode:'color-filter',originalData:data});
      for(const p of seam)assert.deepEqual(painted.slice(p*4,p*4+4),data.slice(p*4,p*4+4),'paint preserves diagonal seam');
    }
    assert.deepEqual(data,original,'selection and repair leave source pixels intact');

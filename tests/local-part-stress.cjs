@@ -46,7 +46,7 @@ async function measure(scene, restricted = false) {
   });
   const output = data.slice();
   selectiveColorTransfer(output, W, H, mask, target, '#B94232', {
-    mode: 'paint', originalData: data, paintReferenceY: mask.paintReferenceY
+    mode: 'color-filter', originalData: data
   });
   let expected = 0, missed = 0, background = 0, falseBackground = 0, changedBackground = 0, framePaint = 0;
   for (let p = 0; p < labels.length; p++) {

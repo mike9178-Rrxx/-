@@ -51,7 +51,7 @@ for (const kernel of ['../js/color-range-recolor.js', '../js/desktop/color-range
   const colorMetrics = selection => {
     const out = data.slice();
     api.selectiveColorTransfer(out, W, H, selection, 0xe0b31b, 0x101354,
-      { mode: 'paint', referenceSpace: 'photo', originalData: data, paintFinish: true, paintShape: true });
+      { mode: 'color-filter', referenceSpace: 'photo', originalData: data });
     let yellowLeft = 0, neighborChanged = 0;
     for (let p = 0; p < W * H; p++) {
       const k = p * 4;

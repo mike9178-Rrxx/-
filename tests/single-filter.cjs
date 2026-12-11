@@ -9,11 +9,11 @@ const { makeRecolorFixture } = require('./recolor-fixture.cjs');
 const hash = encoded => createHash('sha256').update(encoded).digest('hex');
 const here = resolve(__dirname, '..');
 const baseline = process.env.PAINT_MODE_BASELINE;
-const modes = [['paint', 0], ['color-filter', 0], ['color-filter', -40], ['color-filter', 40], ['color-filter', -60], ['color-filter', 60]];
-const legacy = [['flat-paint', 'paint'], ['luminance', 'color-filter'], ['paint', 'paint']];
+const exposures = [0, -40, 40, -60, 60];
+const legacy = ['flat-paint', 'luminance', 'paint'];
 
 async function fresh(browser, root, readErrors, run) {
-  const context = await browser.newContext({ viewport: { width: 1350, height: 900 }, acceptDownloads: true });
+  const context = await browser.newContext({ viewport: { width: 1350, height: 900 }, acceptDownloads: true, offline: true });
   try {
     const page = await context.newPage();
     page.on('pageerror', err => readErrors.push(err.message));
@@ -33,7 +33,7 @@ async function paint(page, mode, exposure, snapshot = false) {
     app.setTool('recolor');
     await app.recolor.setScope('global');
     await app.recolor.setTolerance(110);
-    app.recolor.setTransferMode(mode);
+    if (typeof app.recolor.setTransferMode === 'function') app.recolor.setTransferMode(mode);
     if (mode === 'color-filter') {
       const input = document.querySelector('#recolorFilterExposure');
       input.value = exposure;
@@ -57,16 +57,22 @@ async function paint(page, mode, exposure, snapshot = false) {
   const pixels = { mask: hash(frame.mask), preview: hash(frame.preview), source: hash(frame.source), applied: hash(applied) };
   if (!snapshot) return { pixels };
   await page.evaluate(() => __paint.capturePaletteVariant('synthetic scheme'));
+  await page.evaluate(() => __paint.recolor.sample(250, 130));
+  await page.waitForFunction(() => __paint.recolor.state().count > 10000 && !__paint.recolor.state().maskPending);
+  const pendingMask = await page.evaluate(() => ProjectPersistence.encodeBytes(__paint.state.recolor.weights));
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#saveProjectBtn').click()]);
   const project = JSON.parse(await require('node:fs/promises').readFile(await download.path(), 'utf8'));
-  return { pixels, project };
+  return { pixels, project, pendingMask };
 }
 
-async function verifyImport(browser, errors, scenario, expected, sample) {
+async function verifyImport(browser, errors, scenario, sample) {
+  const expected = 'color-filter';
   const project = structuredClone(sample.project);
   project.settings.recolor.transferMode = scenario;
   project.settings.recolor.flatShade = 32;
+  Object.assign(project.settings.recolor, { filterExposure: -23, hueTolerance: 107, satTolerance: 83, lightTolerance: 129 });
   if (scenario !== 'luminance') project.settings.recolor.flatPaint = true;
+  assert.ok(project.selection.pendingPhoto?.maps?.weights && project.selection.pendingPhoto.seeds.length);
   assert.ok(project.layers.recolorDataURL && project.history?.length, 'fixture includes applied pixels and undo history');
   await fresh(browser, here, errors, async page => {
     await page.locator('#projectInput').setInputFiles({ name: 'synthetic-legacy.gundam-paint.json',
@@ -75,11 +81,19 @@ async function verifyImport(browser, errors, scenario, expected, sample) {
     const actual = await page.evaluate(() => ({
       mode: __paint.state.recolor.transferMode,
       bytes: ProjectPersistence.encodeBytes(__paint.state.recolorImage.data),
+      exposure: __paint.state.recolor.filterExposure,
+      pendingWeights: ProjectPersistence.encodeBytes(__paint.state.recolor.weights),
       names: __paint.state.variants.map(v => v.name)
     }));
     assert.equal(actual.mode, expected, scenario + ' migrates on import');
+    assert.equal(Number(actual.exposure), -23, 'saved exposure is retained');
     assert.equal(hash(actual.bytes), sample.pixels.applied, 'saved recolored pixels are not recalculated');
     assert.deepEqual(actual.names, ['synthetic scheme']);
+    assert.equal(actual.pendingWeights, sample.pendingMask, 'pending selection weights are not recalculated');
+    const [roundTrip] = await Promise.all([page.waitForEvent('download'), page.locator('#saveProjectBtn').click()]);
+    const pending = JSON.parse(await require('node:fs/promises').readFile(await roundTrip.path(), 'utf8')).selection.pendingPhoto;
+    assert.deepEqual(pending.maps.weights, project.selection.pendingPhoto.maps.weights);
+    assert.deepEqual(pending.seeds, project.selection.pendingPhoto.seeds);
     await page.evaluate(() => __paint.undo());
     assert.equal(hash(await page.evaluate(() => ProjectPersistence.encodeBytes(__paint.state.recolorImage.data))), sample.pixels.source);
     await page.evaluate(() => __paint.redo());
@@ -87,6 +101,10 @@ async function verifyImport(browser, errors, scenario, expected, sample) {
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#saveProjectBtn').click()]);
     const saved = JSON.parse(await require('node:fs/promises').readFile(await download.path(), 'utf8'));
     assert.equal(saved.settings.recolor.transferMode, expected);
+    assert.equal(saved.settings.recolor.filterExposure, -23);
+    for (const key of ['tolerance', 'hueTolerance', 'satTolerance', 'lightTolerance']) {
+      assert.equal(saved.settings.recolor[key], project.settings.recolor[key], key + ' survives migration');
+    }
     assert.equal(Object.hasOwn(saved.settings.recolor, 'flatShade'), false);
     assert.equal(Object.hasOwn(saved.settings.recolor, 'flatPaint'), false);
     assert.equal(saved.layers.recolorDataURL, project.layers.recolorDataURL);
@@ -98,31 +116,30 @@ async function verifyImport(browser, errors, scenario, expected, sample) {
   const browser = await chromium.launch({ channel: process.env.PAINT_TEST_BROWSER || 'msedge', headless: true });
   const errors = [];
   try {
-    let sharedFixture;
-    for (const [scenario, expected] of legacy) {
-      const sample = baseline ? await fresh(browser, baseline, errors, page => paint(page, scenario === 'paint' ? 'flat-paint' : scenario, 0, true)) :
-        (sharedFixture ||= await fresh(browser, here, errors, page => paint(page, 'paint', 0, true)));
-      await verifyImport(browser, errors, scenario, expected, sample);
-    }
+    const sample = baseline ? await fresh(browser, baseline, errors, page => paint(page, 'paint', 0, true)) :
+      await fresh(browser, here, errors, page => paint(page, 'color-filter', 0, true));
+    for (const scenario of legacy) await verifyImport(browser, errors, scenario, sample);
     await fresh(browser, here, errors, async page => {
-      const options = await page.locator('#recolorTransferMode option').evaluateAll(nodes => nodes.map(n => [n.value, n.textContent]));
-      assert.deepEqual(options, [['paint', '换漆 · 按色卡明暗'], ['color-filter', '滤镜改色']]);
-      assert.equal(await page.locator('#recolorFlatField, #recolorFlatShade').count(), 0);
+      await page.locator('#fileInput').setInputFiles(await makeRecolorFixture(page));
+      await page.waitForFunction(() => __paint.state.srcData && !__paint.state.processing);
+      await page.evaluate(() => __paint.setTool('recolor'));
+      assert.equal(await page.locator('#recolorTransferMode, #recolorFlatField, #recolorFlatShade').count(), 0);
+      const exposure = page.locator('#recolorFilterExposure');
+      assert.equal(await page.locator('#recolorAdvanced').evaluate(n => n.open), false, 'advanced settings remain collapsed');
+      assert.equal(await exposure.isVisible(), true, 'filter lightness is visible in the recolor settings');
+      assert.deepEqual(await exposure.evaluate(n => [n.min, n.max, n.value]), ['-60', '60', '0']);
     });
     const renders = [];
-    for (const [mode, exposure] of modes) {
-      const { pixels } = await fresh(browser, here, errors, page => paint(page, mode, exposure));
+    for (const exposure of exposures) {
+      const { pixels } = await fresh(browser, here, errors, page => paint(page, 'color-filter', exposure));
       if (baseline) {
-        const prior = (await fresh(browser, baseline, errors, page => paint(page, mode, exposure))).pixels;
-        assert.equal(pixels.mask, prior.mask, mode + '/' + exposure + ' keeps the same selection');
-        assert.equal(pixels.source, prior.source, 'same input photo');
-        if (mode === 'paint') assert.deepEqual(pixels, prior, 'photo-paint rendering stays byte exact');
-        if (mode === 'color-filter' && !exposure) assert.notEqual(pixels.applied,prior.applied,'the new zero takes the swatch lightness');
+        const prior = (await fresh(browser, baseline, errors, page => paint(page, 'color-filter', exposure))).pixels;
+        assert.deepEqual(pixels, prior, 'filter pixels and selection unchanged at exposure ' + exposure);
       }
       renders.push(pixels.applied);
     }
-    assert.equal(new Set(renders).size, modes.length, 'both modes work and filter exposure changes the pixels');
+    assert.equal(new Set(renders).size, exposures.length, 'filter exposure changes pixels');
     assert.deepEqual(errors, []);
-    console.log('File browser: exactly two modes, distinct filter exposure renders' + (baseline ? ', same baseline mask and byte-exact paint.' : '.'));
+    console.log('Offline file browser: one mode, working exposure' + (baseline ? ', same baseline selection and byte-exact filter.' : '.'));
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
