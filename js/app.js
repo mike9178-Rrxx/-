@@ -4107,7 +4107,8 @@
     updateColorSwatch();
     markActiveSwatches();
     updateFilterPaintHint();
-    if (!dismissRecolorPreview()) updateRecolorUI();
+    refreshParameterPreview();
+    updateRecolorUI();
     renderPaintLibraryTarget();
     markProjectDirty('选择颜色');
   }
@@ -4429,6 +4430,7 @@
 
   function invalidateRecolorWork(imageChanged, thresholdJob = null) {
     if (thresholdJob !== thresholdSelection) thresholdSelection = null;
+    parameterPreview = null;
     nextPartHint = null;
     if (paintComparison) closePaintComparison(false);
     cancelPartChoice();
@@ -4701,6 +4703,7 @@
   }
 
   let recolorRebuildTimer = 0, thresholdSelection = null;
+  let parameterPreview = null;
 
   function recolorPack(r, g, b) {
     return (((r & 255) << 16) | ((g & 255) << 8) | (b & 255)) >>> 0;
@@ -4716,6 +4719,7 @@
   }
 
   function clearRecolorPreviewLayers() {
+    parameterPreview = null;
     recolorPreviewRequest++;
     S.recolor.previewCount = 0;
     S.recolor.previewOn = false;
@@ -5188,8 +5192,8 @@
     clearPoints.hidden = !showCorrection || frozen || S.recolor.seeds.length < 2;
     clearPoints.disabled = !canUse;
     const highlight = $('#recolorShowMask');
-    highlight.hidden = !hasRange;
-    highlight.disabled = S.recolor.maskPending || brushing || S.processing || repairing;
+    highlight.hidden = !hasRange && !S.recolor.previewOn;
+    highlight.disabled = brushing || S.processing || (!S.recolor.previewOn && (S.recolor.maskPending || repairing));
     highlight.setAttribute('aria-pressed', String(recolorOverlayVisible()));
     const subtracting = correctionIntent === 'subtract' || correctionIntent === 'exclude';
     el.recolorSubtract.setAttribute('aria-pressed', String(subtracting));
@@ -5616,6 +5620,7 @@
     // ordinary pick replaces the seed array and invalidates any queued additions.
     if (additive && !frozen && S.recolor.maskPending && pendingAutoSelection) {
       const seeds = S.recolor.seeds;
+      dismissRecolorPreview();
       return pendingAutoSelection.then(result => {
         if (result && seeds === S.recolor.seeds && S.tool === 'recolor') return sampleRecolorAt(ix, iy, true, pointer);
       });
@@ -5769,7 +5774,7 @@
     const id = recolorRequest, version = recolorImageVersion, image = S.recolorImage, generation = loadGen;
     const started = performance.now();
     clearTimeout(recolorRebuildTimer);
-    clearRecolorPreviewLayers();
+    if (!thresholdJob) clearRecolorPreviewLayers();
     // Keep committed material/history, release the superseded candidate before budgeting the next one.
     recolorPaint = null;
     S.recolor.pendingMaterialWeights = S.recolor.weights = S.recolor.diagnostics = null;
@@ -6072,12 +6077,15 @@
   async function updateThresholdSelection() {
     if (thresholdSelection) {
       thresholdSelection.version++;
+      if (!S.recolor.maskPending) {
+        S.recolor.maskPending = true;
+        updateRecolorUI();
+      }
       return;
     }
     const job = { version: 0 };
     invalidateRecolorWork(false);
     thresholdSelection = job;
-    clearRecolorPreviewLayers();
     S.recolor.maskPending = true;
     setRecolorStatus('正在计算颜色范围…');
     updateRecolorUI();
@@ -6087,10 +6095,16 @@
         await new Promise(requestAnimationFrame);
         if (thresholdSelection !== job) return;
         const version = job.version;
-        await refreshRecolorSelection(null, null, job);
+        const result = await refreshRecolorSelection(null, null, job);
         if (thresholdSelection !== job) return;
+        if (result && S.recolor.previewOn) {
+          // Finish a sampled range's colour frame before the next range replaces its weights.
+          await renderRecolorPreview(true, job);
+          if (thresholdSelection !== job) return;
+        }
         if (job.version === version) {
           thresholdSelection = null;
+          if (result && S.recolor.previewOn && !previewMatchesControls()) refreshParameterPreview();
           return;
         }
       }
@@ -6481,9 +6495,9 @@
     invalidateRecolorWork(false);
     clearTimeout(recolorRebuildTimer);
     recolorRebuildTimer = 0;
-    clearRecolorPreviewLayers();
     r.maskPending = false;
     r.frozen = r.repairing = true;
+    if (r.previewOn && !previewMatchesControls()) refreshParameterPreview();
     r.picking = r.excluding = false;
     r.mode = 'pick';
     markPhotoTrialChanged();
@@ -6546,6 +6560,7 @@
     if (photoPartDraft) photoPartDraft.modified = true;
     if (photoPartDraft?.group) photoPartDraft.group.modified = true;
     invalidateRecolorWork(false);
+    if (r.previewOn) requestRender();
     clearRecolorPreviewLayers();
     // Brush edits own their coverage and keep the automatic face samples available.
     if (!r.editedMask) r.weights = r.weights.slice();
@@ -7560,10 +7575,10 @@
     return { weights, automatic, edgeSamples: peekRecolorField(automatic, 'edgeSamples') };
   }
 
-  function previewTransfer(inputs, color) {
+  function previewTransfer(inputs, color, filterExposure = activeFilterExposure()) {
     const { weights, edgeSamples } = inputs, replacement = hexToRgb(color);
     const selection = { weights, surfaceWeights: weights, edgeSamples };
-    const options = { mode: 'color-filter', filterExposure: activeFilterExposure(), referenceSpace: 'photo',
+    const options = { mode: 'color-filter', filterExposure, referenceSpace: 'photo',
       originalData: S.srcData.data, regionMask: recolorRestricted() ? recolorSearchRegion() : null };
     return output => transferPhotoRange(S.recolorImage.data, S.W, S.H, selection, S.recolor.target, replacement, { ...options, ...output });
   }
@@ -7596,21 +7611,48 @@
     hint.hidden = .2126*r + .7152*g + .0722*b >= 115;
   }
 
-  async function renderRecolorPreview() {
-    if (!S.img || !S.recolorImage || !recolorWeightKey() || S.recolor.maskPending) return;
+  function previewMatchesControls() {
+    return previewFrame?.request === recolorPreviewRequest && previewFrame.settings[1] === currentPaintColor() &&
+      previewFrame.settings[5] === activeFilterExposure();
+  }
+
+  async function refreshParameterPreview() {
+    if (!S.recolor.previewOn || thresholdSelection || S.recolor.maskPending || !recolorWeightKey()) return;
+    if (parameterPreview) {
+      parameterPreview.changed = true;
+      return;
+    }
+    const job = parameterPreview = { changed: true };
+    try {
+      while (parameterPreview === job && job.changed) {
+        await new Promise(requestAnimationFrame);
+        if (parameterPreview !== job || !S.recolor.previewOn) return;
+        job.changed = false;
+        await renderRecolorPreview(true);
+      }
+    } finally {
+      if (parameterPreview === job) parameterPreview = null;
+    }
+  }
+
+  async function renderRecolorPreview(followControls = false, thresholdJob = null) {
+    if (!followControls) parameterPreview = null;
+    if (!S.img || !S.recolorImage || !recolorWeightKey() ||
+        (S.recolor.maskPending && (!thresholdJob || thresholdJob !== thresholdSelection))) return;
     if (S.transparent) { clearRecolorPreviewLayers(); updateRecolorUI(); return; }
     const request = ++recolorPreviewRequest, version = recolorImageVersion, protection = photoProtectionRevision;
     const source = S.recolorImage.data, weights = recolorWeightKey();
     const target = S.recolor.target, color = currentPaintColor(), mode = S.recolor.transferMode;
     const filterExposure = activeFilterExposure(), coverage = S.recolor.coverage, started = performance.now();
     const cancelled = () => request !== recolorPreviewRequest || version !== recolorImageVersion || weights !== recolorWeightKey() ||
-      currentPaintColor() !== color || S.recolor.transferMode !== mode || activeFilterExposure() !== filterExposure || S.transparent || protection !== photoProtectionRevision;
+      (!followControls && (currentPaintColor() !== color || activeFilterExposure() !== filterExposure)) ||
+      S.recolor.transferMode !== mode || S.transparent || protection !== photoProtectionRevision;
     S.recolor.previewOn = true;
     updateRecolorBar();
     const inputs = await preparePreviewInputs(weights);
     if (!inputs || cancelled()) return;
     const { automatic, edgeSamples } = inputs;
-    const transfer = previewTransfer(inputs, color);
+    const transfer = previewTransfer(inputs, color, filterExposure);
     const prior = previewFrame?.version === version ? previewFrame : null;
     const settings = [target, color, mode, coverage, protection, filterExposure];
     const sameSettings = prior && settings.every((value, i) => value === prior.settings[i]);
@@ -11330,8 +11372,7 @@
     while (current() && color === currentPaintColor()) {
       signal?.throwIfAborted();
       if (!S.recolor.previewOn) throw new Error('当前没有可用的未应用试色');
-      if (!S.recolor.maskPending && previewFrame?.request === recolorPreviewRequest &&
-          previewFrame.settings[1] === color) {
+      if (!S.recolor.maskPending && previewMatchesControls()) {
         if (currentSchemeHasPreview()) return S.recolorPreviewCanvas;
         throw new Error('这次试色没有可导出的变化');
       }
@@ -11408,7 +11449,7 @@
       if (S.renderMode === '3d' && r.previewOn && !compareActive() && !variantPress?.frame) {
         if (r.maskPending) { toast('正在更新试色范围，请稍候再导出'); return; }
         // A colour change may have scheduled the next frame just before the click.
-        if (previewFrame?.request !== recolorPreviewRequest) {
+        if (!previewMatchesControls()) {
           if (await renderRecolorPreview() === undefined) return;
         }
         if (r.previewCount && S.recolorPreviewCanvas) {
@@ -11981,7 +12022,7 @@
       syncFilterExposure();
       queueCompareCrops();
       if (paintComparison) renderRecolorPreview();
-      else dismissRecolorPreview();
+      else refreshParameterPreview();
     });
     $('#recolorFilterExposure').addEventListener('change', () => markProjectDirty('调整滤镜明暗'));
     el.recolorPickBtn.addEventListener('click', function () {

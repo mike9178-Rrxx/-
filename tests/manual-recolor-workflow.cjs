@@ -35,12 +35,63 @@ async function frames(page,x,y) {
   }, [x,y]);
 }
 async function trial(page,x,y) {
+  const before=await page.evaluate(()=>__paint.state.recolor.timings.previewRequest || 0);
   await page.locator('#recolorPreviewBtnBar').click();
-  await page.waitForFunction(() => __paint.state.recolor.previewOn && __paint.state.recolor.previewCount > 0);
+  await page.waitForFunction(id => __paint.state.recolor.previewOn && __paint.state.recolor.previewCount > 0 &&
+    __paint.state.recolor.timings.previewRequest > id,before);
   const f = await frames(page,x,y);
   assert.notDeepEqual(f.trial,f.source);
   assert.deepEqual(f.paint,f.source);
   return f.trial;
+}
+async function nextPreview(page, generation) {
+  await page.waitForFunction(previous => {
+    const r = __paint.state.recolor;
+    return !r.maskPending && r.previewOn && r.timings.previewRequest > previous;
+  }, generation, {timeout:10000});
+  return frames(page,258,145);
+}
+
+async function watchPaint(page) {
+  await page.evaluate(() => {
+    const s=__paint.state, c=document.querySelector('#view'), ctx=c.getContext('2d');
+    const b=c.getBoundingClientRect(), scale=c.width/b.width;
+    const samples=window.paintSamples=[];
+    const tick=()=>{
+      if (window.paintSamples!==samples) return;
+      const r=s.recolor, colors=[];
+      for (let x=110; x<538; x+=24) {
+        const pixel=ctx.getImageData((s.panX+(x+.5)*s.zoom)*scale,(s.panY+145.5*s.zoom)*scale,1,1).data;
+        colors.push(pixel[0],pixel[1],pixel[2]);
+      }
+      samples.push({visible:r.previewOn && r.previewCount>0,blue:__paint.recolor.state().overlayVisible,
+        rgb:colors.join(), frame:r.timings.previewRequest});
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+}
+async function stopWatching(page,label) {
+  const trace=await page.evaluate(()=>{const a=window.paintSamples;window.paintSamples=null;return a;});
+  assert.ok(trace.length>1 && trace.every(f=>f.visible && !f.blue), label+' must keep completed paint on the canvas');
+  const colors=new Set(trace.map(f=>f.rgb)).size, frames=new Set(trace.map(f=>f.frame)).size;
+  assert.ok(colors>=2 && frames>=2, label+' changes actual displayed pixels before mouseup');
+  return {inputs:36,sampledFrames:trace.length,paintFrames:frames,visibleColors:colors};
+}
+async function dragPaintSlider(page,id,start,end) {
+  const input=page.locator('#'+id);
+  await input.scrollIntoViewIfNeeded();
+  const box=await input.boundingBox(), y=box.y+box.height/2;
+  const x=f=>box.x+8+f*(box.width-16);
+  await watchPaint(page);
+  await page.mouse.move(x(start),y); await page.mouse.down();
+  for(let i=1;i<=36;i++) {
+    await page.mouse.move(x(start+(end-start)*i/36),y);
+    await page.waitForTimeout(18);
+  }
+  const report=await stopWatching(page,id);
+  await page.mouse.up();
+  return report;
 }
 async function apply(page) {
   const n = await page.evaluate(() => __paint.state.history.length);
@@ -181,30 +232,102 @@ async function neighbor(page,gap) {
     assert.equal(await page.evaluate(()=>ProjectPersistence.encodeBytes(__paint.state.recolor.weights)),final,'last visible mask equals an independent rebuild at the final slider value');
     await range(page,'recolorTolerance',53); await ready(page);
     await page.locator('#recolorScope').selectOption('local'); await ready(page);
-    const preview=await trial(page,258,145);
+    await page.evaluate(()=>{
+      document.querySelector('#recolorPreviewBtnBar').addEventListener('pointerdown',()=>{
+        const start=performance.now(), s=__paint.state, c=document.querySelector('#view');
+        const tick=()=>{
+          const b=c.getBoundingClientRect(), k=(145*s.W+258)*4, scale=c.width/b.width;
+          const pixel=c.getContext('2d').getImageData((s.panX+258.5*s.zoom)*scale,(s.panY+145.5*s.zoom)*scale,1,1).data;
+          if(s.recolor.previewOn && s.recolor.previewCount && [0,1,2].every(i=>Math.abs(pixel[i]-s.recolorPreviewImage.data[k+i])<=2)) {
+            window.manualPreviewMs=performance.now()-start;
+          } else if(performance.now()-start<10000) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }, {once:true});
+    });
+    await trial(page,258,145);
+    await page.waitForFunction(()=>Number.isFinite(window.manualPreviewMs));
+    const explicitMs=await page.evaluate(()=>Math.round(window.manualPreviewMs));
+    let last=await frames(page,258,145);
     await range(page,'recolorFilterExposure',-15);
-    await settle(page);
-    assert.equal((await frames(page,258,145)).trial,null,'changing exposure returns to the mask');
-    const fresh=await trial(page,258,145);
-    assert.notDeepEqual(fresh,preview);
-    await range(page,'recolorTolerance',54); await ready(page);
-    assert.equal((await frames(page,258,145)).trial,null,'dragging tolerance never resumes a trial');
-    await range(page,'recolorTolerance',53); await ready(page);
+    const adjustedTrial=await frames(page,258,145);
+    assert.ok(adjustedTrial.trial && !adjustedTrial.overlay,'moving exposure after explicit Preview must keep the painted frame');
+    let nextFrame=await nextPreview(page,last.generation);
+    assert.notDeepEqual(nextFrame.trial,last.trial);
+    const exposure=await dragPaintSlider(page,'recolorFilterExposure',.26,.72);
+    await page.locator('#paintLibraryPanel > summary').click();
+    last=await frames(page,258,145);
+    await page.locator('#paintLibraryList [data-paint-code="H58"]').click();
+    nextFrame=await nextPreview(page,last.generation);
+    assert.notDeepEqual(nextFrame.trial,last.trial);
+    await page.locator('#paintLibraryPanel > summary').click();
+    const hex=page.locator('#hexInput');
+    await hex.fill('4147b1'); await hex.press('Enter');
+    last=await nextPreview(page,nextFrame.generation);
+    assert.notDeepEqual(last.trial,nextFrame.trial,'typed hex refreshes paint');
+    await page.locator('#paintWheel').focus();
+    await page.keyboard.press('ArrowRight');
+    await nextPreview(page,last.generation);
+    const wheelValue=await dragPaintSlider(page,'paintValue',.35,.82);
+    await page.locator('#recolorScope').selectOption('global'); await ready(page);
     await trial(page,258,145);
-    await page.locator('#paintLibraryRecents [data-paint-code="H58"]').click();
-    assert.equal((await frames(page,258,145)).trial,null,'choosing another paint returns to the mask');
+    const threshold=await dragPaintSlider(page,'recolorTolerance',.02,.49);
+    await ready(page);
+    last=await frames(page,258,145);
+    await page.locator('#recolorAdvanced > summary').click();
+    await page.locator('label:has(#recolorSplitTolerance)').click();
+    assert.ok(await page.locator('#recolorSplitTolerance').isChecked());
+    await range(page,'recolorHue',26);
+    await range(page,'recolorSat',38);
+    await range(page,'recolorLight',54);
     await page.locator('#paintLibraryRecents [data-paint-code="C2"]').click();
+    await ready(page);
+    nextFrame=await nextPreview(page,last.generation);
+    assert.ok(!nextFrame.overlay,'combined edits retain the preview session');
+    await page.locator('label:has(#recolorSplitTolerance)').click();
+    await page.locator('#recolorAdvanced > summary').click();
+    await range(page,'recolorTolerance',53); await ready(page);
+    await page.locator('#recolorScope').selectOption('local'); await ready(page);
+    await range(page,'recolorFilterExposure',-15);
+    const fresh=await trial(page,258,145);
+    const fullExpected=await page.evaluate(()=>ProjectPersistence.encodeBytes(__paint.state.recolorPreviewImage.data));
+    await page.locator('#paintLibraryRecents [data-paint-code="H58"]').click();
+    await page.evaluate(()=>{ const slider=document.querySelector('#recolorFilterExposure');
+      slider.value=23; slider.dispatchEvent(new Event('input')); });
+    await range(page,'recolorTolerance',52);
+    await page.locator('#recolorShowMask').click();
+    await range(page,'recolorTolerance',53); await ready(page);
+    await page.waitForTimeout(120);
+    assert.equal((await frames(page,258,145)).trial,null,'closing cancels queued paint');
     await trial(page,258,145);
-    await apply(page);
+    await range(page,'recolorFilterExposure',18);
+    await page.keyboard.down('Shift'); await clickAt(page,250,366); await page.keyboard.up('Shift');
+    await ready(page); assert.equal((await frames(page,258,145)).trial,null,'appending ends the old trial');
+    await clickAt(page,250,130); await ready(page);
+    await trial(page,258,145);
+    await page.evaluate(()=>{
+      document.querySelector('#paintLibraryRecents [data-paint-code="C2"]').click();
+      const input=document.querySelector('#recolorFilterExposure');
+      input.value=-15; input.dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('#recolorApplyBtnBar').click();
+    });
+    await page.waitForFunction(()=>__paint.state.history.length===1 && !__paint.state.recolor.previewOn);
+    assert.equal(await page.evaluate(()=>ProjectPersistence.encodeBytes(__paint.state.recolorImage.data)),fullExpected,
+      'immediate Apply commits the latest settings for every pixel');
     assert.deepEqual((await frames(page,258,145)).paint,fresh);
+    console.log(JSON.stringify({explicitMs,exposure,wheelValue,threshold}));
     await clickAt(page,250,366); await ready(page);
     const next=await frames(page,255,370);
     assert.ok(next.overlay); assert.equal(next.trial,null); assert.deepEqual(next.paint,next.source);
     assert.deepEqual(await page.evaluate(()=>[__paint.state.paintLibraryCode,__paint.state.recolor.tolerance,__paint.state.recolor.filterExposure]),['C2',53,-15]);
     const erase=page.locator('#recolorSelectEraser'), brush=page.locator('#recolorSelectBrush');
     const weight=()=>page.evaluate(()=>__paint.state.recolor.weights[366*__paint.state.W+250]);
-    await erase.click(); await page.locator('#recolorRepairEdge').uncheck(); await range(page,'recolorRepairDiameter',1);
+    await trial(page,255,370);
+    await erase.click();
+    assert.ok((await frames(page,255,370)).trial,'arming the eraser keeps the previous picture until the first real edit');
+    await page.locator('#recolorRepairEdge').uncheck(); await range(page,'recolorRepairDiameter',1);
     const old=await weight(); await clickAt(page,250,366); assert.equal(await weight(),0);
+    assert.equal((await frames(page,255,370)).trial,null,'first real erasure ends the trial');
     await hotkey(page,'Control+z'); assert.equal(await weight(),old);
     await clickAt(page,250,366); assert.equal(await weight(),0);
     assert.equal((await frames(page,255,370)).trial,null);
