@@ -45,7 +45,12 @@ const {makeRecolorFixture}=require('./recolor-fixture.cjs');
  async function drag(){await page.mouse.move(...await pt(start.x,start.y));await page.mouse.down();await page.mouse.move(...await pt(start.x+2,start.y),{steps:4});}
  await drag();
  assert.deepEqual(await weights(),[0,0,0],'eraser updates before pointerup');
- assert.equal(await page.evaluate(()=>__paint.state.recolor.previewOn),false);
+ await page.waitForFunction(()=>__paint.state.recolor.previewOn && __paint.state.recolor.previewCount>0);
+ const erased=await page.evaluate(({x,y})=>{
+ const s=__paint.state,k=4*(y*s.W+x);
+ return s.recolorPreviewImage.data.slice(k,k+12).every((v,i)=>v===s.recolorImage.data[k+i]);
+ },start);
+ assert.equal(erased,true,'erasing reveals the committed undercoat before pointerup');
  await page.mouse.up();
  await brush.click();
  assert.equal(await brush.getAttribute('aria-pressed'),'true');
