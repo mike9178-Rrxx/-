@@ -164,14 +164,13 @@ async function filePage() {
     await pick(20, 15);
     await ready(1);
     const first = await count();
-    await page.waitForFunction(() => __paint.recolor.state().previewCount > 0);
     const mask = page.locator('#recolorShowMask');
-    assert.equal(await mask.getAttribute('aria-pressed'), 'false');
-    assert.equal(await page.evaluate(() => __paint.recolor.state().previewOn), true);
-    await mask.click();
-    assert.equal(await page.evaluate(() => __paint.recolor.state().overlayVisible), true);
+    assert.equal(await mask.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => __paint.recolor.state().previewOn), false);
     await mask.click();
     assert.equal(await page.evaluate(() => __paint.recolor.state().overlayVisible), false);
+    await mask.click();
+    assert.equal(await page.evaluate(() => __paint.recolor.state().overlayVisible), true);
     await page.locator('#recolorAppendBtn').click();
     await pick(110, 70);
     await ready(2);

@@ -215,7 +215,7 @@
             <button type="button" id="recolorSelectEraser" aria-pressed="false" title="拖动擦除选区" disabled>选取擦</button>
             <button type="button" id="recolorAppendBtn" aria-pressed="false" title="点击漏选的漆面，也可按住 Shift 点击" hidden>＋ 加到选区</button>
             <button type="button" id="recolorClearPoints" title="只保留最初的取色点，不影响已应用的漆色" hidden>清除追加点</button>
-            <button type="button" id="recolorShowMask" aria-pressed="true" title="显示或隐藏蓝色选区覆盖" hidden>选区高亮</button>
+            <button type="button" id="recolorShowMask" aria-pressed="true" title="在原图上显示蓝色选区，不应用漆色" hidden>选区高亮</button>
             <button type="button" id="recolorSubtractBtn" aria-pressed="false" title="点击误选的零件，查看准备减去的范围" hidden>− 从选区减去</button>
             <button class="pen-act" type="button" id="recolorRepairBtnBar" aria-pressed="false" disabled>修正选区</button>
             <button class="pen-act" type="button" id="recolorAppliedRepair" aria-pressed="false" hidden>修正这次换漆</button>
@@ -519,24 +519,6 @@
                 <output class="paint-library-selected" id="paintLibrarySelected" aria-live="polite" hidden></output>
               </div>
             </div>
-            <section class="recolor-sec recolor-live-controls" aria-label="换漆设置">
-              <label for="recolorTransferMode">改色方式</label>
-              <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="color-filter">滤镜改色</option></select>
-              <div class="field" id="recolorFilterExposureField" hidden>
-                <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
-                <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" aria-describedby="recolorFilterLabHint">
-                <p class="hint" id="recolorFilterLabHint">以目标漆的明暗为基准调节。接近纯黑或纯白时，实际能移动的明暗有限。</p>
-              </div>
-              <p class="hint" id="recolorFilterHint" hidden>0% 就会用上目标漆的深色；原照片仍决定零件哪里亮、哪里暗。</p>
-              <div class="field">
-                <div class="field-top"><label for="recolorTolerance">颜色容差</label><span id="recolorToleranceVal">40</span></div>
-                <input type="range" id="recolorTolerance" min="0" max="500" step="1" value="40">
-              </div>
-              <p class="hint" id="recolorAdvancedActive" hidden>正在使用高级阈值，可在「高级设置」调整。</p>
-              <p class="hint" id="recolorSelectedPixels" role="status" hidden></p>
-              <div class="recents-label" id="paintLibraryRecentsLabel">最近用过的漆</div>
-              <div id="paintLibraryRecents" role="group" aria-labelledby="paintLibraryRecentsLabel"></div>
-            </section>
             <section class="paint-library-nearest" id="paintLibraryNearest" aria-labelledby="paintLibraryNearestTitle" hidden>
               <h3 id="paintLibraryNearestTitle">最接近的 3 瓶漆</h3>
               <div id="paintLibraryMatches"></div>
@@ -557,7 +539,7 @@
         <div class="recents" id="recents"><span class="recents-empty">还没有用过的颜色</span></div>
           </section>
           <details class="panel-sec paint-library" id="paintLibraryPanel">
-            <summary>完整漆库</summary>
+            <summary>漆库</summary>
             <label for="paintLibraryQuery">搜索漆号或色名</label>
             <input id="paintLibraryQuery" type="search" placeholder="例如 C1 或 白色" autocomplete="off">
             <div class="paint-library-filters">
@@ -609,6 +591,20 @@
             <label class="check" id="recolorIncludeBackgroundControl" hidden><input type="checkbox" id="recolorIncludeBackground" checked><span class="box"></span>包含同色背景</label>
             <p class="hint recolor-target-hint" id="recolorTargetHint">点击画面上的装甲取色。</p>
             <label class="check" title="沿零件边界选漆面，保留连续阴影；关闭可对照旧版"><input type="checkbox" id="recolorPreciseSelection" checked><span class="box"></span>精准点选</label>
+            <label for="recolorTransferMode">改色方式</label>
+            <select id="recolorTransferMode"><option value="paint">换漆 · 按色卡明暗</option><option value="color-filter">滤镜改色</option></select>
+            <div class="field" id="recolorFilterExposureField" hidden>
+              <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
+              <input type="range" id="recolorFilterExposure" min="-60" max="60" step="1" value="0" aria-describedby="recolorFilterLabHint">
+              <p class="hint" id="recolorFilterLabHint">以目标漆的明暗为基准调节。接近纯黑或纯白时，实际能移动的明暗有限。</p>
+            </div>
+            <p class="hint" id="recolorFilterHint" hidden>0% 就会用上目标漆的深色；原照片仍决定零件哪里亮、哪里暗。</p>
+            <label for="recolorEdgeExpand">边缘补选（处理像素）</label>
+            <select id="recolorEdgeExpand"><option value="0">原范围</option><option value="1">补 1 像素</option><option value="2" selected>补 2 像素</option><option value="3">补 3 像素</option><option value="4">补 4 像素</option><option value="5">补 5 像素</option></select>
+            <div class="field">
+              <div class="field-top"><label for="recolorTolerance">颜色容差</label><span id="recolorToleranceVal">40</span></div>
+              <input type="range" id="recolorTolerance" min="0" max="500" step="1" value="40">
+            </div>
             <label class="check"><input type="checkbox" id="recolorSplitTolerance" aria-controls="recolorThresholdFields"><span class="box"></span>高级阈值</label>
             <div id="recolorThresholdFields" hidden>
               <div class="field">
@@ -625,8 +621,7 @@
               </div>
               <button type="button" class="btn ghost small" id="resetRecolorThresholds" title="恢复颜色容差 40，使用单个滑条">恢复默认</button>
             </div>
-            <label for="recolorEdgeExpand">边缘补选（处理像素）</label>
-            <select id="recolorEdgeExpand"><option value="0">原范围</option><option value="1">补 1 像素</option><option value="2" selected>补 2 像素</option><option value="3">补 3 像素</option><option value="4">补 4 像素</option><option value="5">补 5 像素</option></select>
+            <p class="hint" id="recolorSelectedPixels" role="status" hidden></p>
             <div class="field">
               <div class="field-top"><label for="recolorCoverage">明暗选取范围</label><span id="recolorCoverageVal">70</span></div>
               <input type="range" id="recolorCoverage" min="0" max="100" step="1" value="70" title="调整同种漆面中参与换漆的明暗范围">
@@ -788,9 +783,8 @@
           <span class="recolor-preview-state" id="recolorPreviewState" role="status" hidden>正在预览 · 尚未应用</span>
           <span class="recolor-info" id="recolorBarInfo">点击画面取色</span>
         </div>
-        <p class="recolor-shortcuts"><span id="recolorAppendShortcut">Shift＋点击追加 · </span>Ctrl＋Z 撤销</p>
         <div class="paint-buttons">
-          <button class="pen-act preview" title="显示当前试色" type="button" id="recolorPreviewBtnBar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/></svg><span>预览</span></button>
+          <button class="pen-act preview" type="button" id="recolorPreviewBtnBar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/></svg><span>预览</span></button>
           <button class="pen-act primary" type="button" id="recolorApplyBtnBar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><span>应用改色</span></button>
         </div>
       </div>

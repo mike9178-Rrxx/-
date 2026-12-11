@@ -97,11 +97,10 @@ const root = path.resolve(__dirname, '..');
   };
   await page.mouse.click(pt.x, pt.y);
   await page.waitForFunction(() => __paint.recolor.state().count > 0 && !__paint.recolor.state().maskPending);
-  await page.waitForFunction(() => __paint.recolor.state().previewCount > 0);
   const marked = await page.evaluate(() => __paint.recolor.state());
-  assert.equal(marked.overlayVisible, false, '实时试色默认不盖选区高亮');
-  assert.ok(marked.previewOn && marked.previewCount > 0, '取色即试色');
-  assert.ok(await page.evaluate(() => __paint.state.recolorImage.data.every((v,i) => v === __paint.state.srcData.data[i])), '自动试色不改已应用画面');
+  assert.ok(marked.overlayVisible, '取色后显示半透明范围');
+  assert.equal(marked.previewCount, 0, '取色后不能自动改色');
+  assert.equal(marked.previewOn, false);
   assert.equal(marked.coverage, 70);
   const markedCount = marked.count;
   const repairBefore = await page.evaluate(() => ({ pixels: Array.from(__paint.state.recolorImage.data), history: __paint.state.history.length }));
@@ -141,12 +140,12 @@ const root = path.resolve(__dirname, '..');
   await page.waitForFunction(() => !__paint.recolor.state().maskPending);
 
   const old = await page.evaluate(({ x, y }) => __paint.recolorPixel(x, y), probe);
-  const priorPaintFrame = await page.evaluate(() => __paint.state.recolor.timings.previewRequest || 0);
   await page.locator('.swatch[data-color="#c8102e"]').click();
-  await page.waitForFunction(prior => {
-    const r = __paint.state.recolor;
-    return r.previewCount > 0 && r.timings.previewRequest > prior;
-  }, priorPaintFrame);
+  assert.equal((await page.evaluate(() => __paint.recolor.state())).previewCount, 0, '只选颜色不改色');
+  assert.deepEqual(await page.evaluate(({ x, y }) => __paint.recolorPixel(x, y), probe), old);
+
+  await page.locator('#recolorPreviewBtnBar').click();
+  await page.waitForFunction(() => __paint.recolor.state().previewCount > 0);
   assert.deepEqual(await page.evaluate(({ x, y }) => __paint.recolorPixel(x, y), probe), old, '预览不写入底图');
   await page.evaluate(() => __paint.capturePaletteVariant('预览期间捕获'));
   assert.deepEqual(await page.evaluate(async ({ x, y }) => {
@@ -277,18 +276,16 @@ const root = path.resolve(__dirname, '..');
   const restrictedPt = await currentPt();
   await page.mouse.click(restrictedPt.x, restrictedPt.y);
   await waitRecolorCount('restricted', { probe, pt: restrictedPt });
-  await page.waitForFunction(() => __paint.recolor.state().previewCount > 0);
   const restricted = await page.evaluate(() => {
     const s = __paint.state, w = s.recolor.weights, m = s.selMask;
     let outside = 0;
     for (let p = 0; p < w.length; p++) if (w[p] && !m[p]) outside++;
-    return { count: s.recolor.count, outside, restrict: s.recolor.restrict };
+    return { count: s.recolor.count, outside, overlay: __paint.recolor.state().overlayVisible };
   });
   assert.equal(restricted.outside, 0);
   assert.ok(restricted.count > 0);
-  assert.ok(restricted.restrict);
-  await page.locator('#recolorShowMask').click();
-  assert.ok(await page.evaluate(() => __paint.recolor.state().overlayVisible));
+  assert.ok(restricted.overlay);
+  assert.match(await page.locator('#recolorStatus').textContent(), /限当前选区/);
   await page.locator('#recolorApplyBtnBar').click();
   await page.waitForTimeout(150);
   const inside = await page.evaluate(({ x, y }) => __paint.recolorPixel(x, y), probe);

@@ -402,14 +402,17 @@ const server = http.createServer((req,res) => {
           return __paint.recolor.state();
         },probe);
         assert.ok(range.count>0,'Color Range Selection 应选中取色点所在装甲');
-        assert.ok(range.previewCount>0 && range.previewOn,'取色后直接试色');
-        assert.equal(range.overlayVisible,false,'默认不叠加高亮');
+        assert.ok(range.overlayVisible,'取色后应显示半透明范围');
+        assert.equal(range.previewCount,0,'取色后不应自动改色');
         const oldPixel=await page.evaluate(({x,y})=>__paint.recolorPixel(x,y),probe);
-        assert.deepEqual(oldPixel,await page.evaluate(({x,y})=>__paint.originalPixel(x,y),probe),'取色试色不写入底图');
-        await page.evaluate(()=>__paint.recolor.setTransferMode('color-filter'));
-        const oldFrame=await page.evaluate(()=>__paint.state.recolor.timings.previewRequest);
-        await page.evaluate(()=>__paint.setColor('#c8102e'));
-        await page.waitForFunction(oldFrame=>__paint.state.recolor.previewCount>0 && __paint.state.recolor.timings.previewRequest>oldFrame,oldFrame);
+        await page.evaluate(async ()=>{
+          await __paint.recolor.setTransferMode('color-filter');
+          __paint.setColor('#c8102e');
+        });
+        assert.equal((await page.evaluate(()=>__paint.recolor.state())).previewCount,0,'只选颜色不应自动改色');
+        assert.deepEqual(await page.evaluate(({x,y})=>__paint.recolorPixel(x,y),probe),oldPixel);
+        await page.evaluate(()=>__paint.recolor.preview());
+        await page.waitForFunction(()=>__paint.recolor.state().previewCount>0);
         assert.deepEqual(await page.evaluate(({x,y})=>__paint.recolorPixel(x,y),probe),oldPixel,'预览不能写入底图');
         const samples=await page.evaluate(()=>{
           const s=__paint.state,w=s.recolor.weights,d=s.recolorImage.data;
@@ -455,9 +458,7 @@ const server = http.createServer((req,res) => {
           return __paint.recolor.state();
         },Object.assign({x:probe.x,y:probe.y},rect));
         assert.ok(restricted.count>0,'Restrict To Region 应保留选区内取色点');
-        assert.ok(restricted.previewCount>0,'区域限制后应刷新试色');
-        await page.locator('#recolorShowMask').click();
-        assert.equal(await page.evaluate(()=>__paint.recolor.state().overlayVisible),true,'区域限制后仍可查看范围');
+        assert.ok(restricted.overlayVisible,'区域限制后应重新显示范围');
         const outside=await page.evaluate(()=>{
           const s=__paint.state,w=s.recolor.weights,m=s.selMask;
           if(!w||!m) return -1;
