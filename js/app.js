@@ -812,7 +812,7 @@
         // The idle worker only retains copies of the original and range context.
         // The next pick can upload them again. Never invalidate a visible preview.
         if (recolorWorker) discardRangeWorker();
-        if (!hasRoom() && !S.recolor.previewOn && !recolorPreviewTimer && S.recolorPreviewCanvas) releaseRecolorPreview();
+        if (!hasRoom() && !S.recolor.previewOn && S.recolorPreviewCanvas) releaseRecolorPreview();
       }
       if (!hasRoom()) throw new Error('工程快照所需内存超过当前预算');
     }
@@ -1974,6 +1974,102 @@
   let pendingPartChoice = null;
   const restoredPartReferences = new WeakMap();
 
+  let nextPartHint = null;
+
+  function findAdjacentUnpaintedPart(applied) {
+    const box = applied.bounds, W = S.W, H = S.H;
+    if (!box) return null;
+    const w = applied.weights, weight = w.get ? p => w.get(p) : p => w[p];
+    const src = new Uint32Array(S.srcData.data.buffer, S.srcData.data.byteOffset, W * H);
+    const paint = new Uint32Array(S.recolorImage.data.buffer, S.recolorImage.data.byteOffset, W * H);
+    const detail = variantDetails.get(S.currentVariantId);
+    const region = applied.maps.region, exclusion = applied.maps.exclusion, erased = applied.maps.brushExclusion;
+    const occupied = p => weight(p) || S.recolor.paintCoats?.[p] || S.recolor.materialWeights?.[p] ||
+      src[p] !== paint[p] || photoProtectionMask?.[p] || S.brushAlpha?.[p] ||
+      S.fillImage?.data[p * 4 + 3] || detail?.pixel(p) || region && !region[p] || exclusion?.[p] || erased?.[p];
+    // A saved, disjoint mask with a shared edge can supply an entire contour.
+    let budget = 120000;
+    for (const part of S.photoParts) {
+      const m = part.maps.weights;
+      if (part.id === applied.partId || m.x0 > box.x1 + 1 || m.x1 < box.x0 - 1 ||
+          m.y0 > box.y1 + 1 || m.y1 < box.y0 - 1) continue;
+      const width = m.x1 - m.x0 + 1, height = m.y1 - m.y0 + 1;
+      if (width * height > budget) continue;
+      budget -= width * height;
+      const mask = decodePartCrop(m, Uint8Array);
+      let contacts = 0, clear = true;
+      for (let y = m.y0, i = 0; clear && y <= m.y1; y++) {
+        for (let x = m.x0, p = y * W + x; x <= m.x1; x++, p++, i++) {
+          if (!mask[i]) continue;
+          if (occupied(p)) { clear = false; break; }
+          if (mask[i] >= 128 && (x && weight(p - 1) >= 128 || x + 1 < W && weight(p + 1) >= 128 ||
+              y && weight(p - W) >= 128 || y + 1 < H && weight(p + W) >= 128)) contacts++;
+        }
+      }
+      if (!clear || contacts < 3) continue;
+      // Pad the crop so the contour also closes along its top and left sides.
+      const padded = new Uint8Array((width + 2) * (height + 2));
+      for (let row = 0; row < height; row++) padded.set(mask.subarray(row * width, (row + 1) * width), (row + 1) * (width + 2) + 1);
+      const segments = ColorRangeRecolor.buildSelectionOutline(padded, width + 2, height + 2, { threshold: 127, maxSegments: 4096 });
+      if (!segments || segments.length >= 4096 * 4) continue;
+      const path = new Path2D();
+      for (let i = 0; i < segments.length; i += 4) {
+        path.moveTo(m.x0 - 1 + segments[i], m.y0 - 1 + segments[i + 1]);
+        path.lineTo(m.x0 - 1 + segments[i + 2], m.y0 - 1 + segments[i + 3]);
+      }
+      return { path, part };
+    }
+    const map = photoBackgroundCache?.map;
+    if (!map?.reliable || applied.combinedParts || S.penPaths.length) return null;
+    // No saved part: propose just one interior click. Look a short distance across
+    // three parallel, directly touching edges. Never grow a second selection.
+    const raw = S.srcData.data;
+    function spot(x, y, dx, dy) {
+      const nx = x + 5*dx, ny = y + 5*dy;
+      if (Math.min(x, nx) < 4 || Math.min(y, ny) < 4 || Math.max(x, nx) >= W-4 || Math.max(y, ny) >= H-4) return;
+      const k = 4*(ny*W + nx), from = 4*(y*W + x);
+      const dr = raw[k]-raw[from], dg = raw[k+1]-raw[from+1], db = raw[k+2]-raw[from+2];
+      // A brightness step alone could be a shadow or crease on the applied part.
+      if (Math.max(dr,dg,db)-Math.min(dr,dg,db) < 36 ||
+          Math.max(raw[k],raw[k+1],raw[k+2])-Math.min(raw[k],raw[k+1],raw[k+2]) < 24) return;
+      for (let across = -2; across <= 2; across++) {
+        const cx = x + across*dy, cy = y - across*dx;
+        if (weight(cy*W+cx) < 192) return;
+        for (let step = 1; step <= 8; step++) {
+          const tx = cx+step*dx, ty = cy+step*dy, p = ty*W+tx, i = 4*p;
+          if (occupied(p) || raw[i+3] < 248 || ColorRangeRecolor.photoBackgroundClass(map,tx,ty,S.recolor.backgroundEdits) !== 0 ||
+              Math.max(Math.abs(raw[i]-raw[k]),Math.abs(raw[i+1]-raw[k+1]),Math.abs(raw[i+2]-raw[k+2])) > 16) return;
+        }
+      }
+      return { x: nx+.5, y: ny+.5 };
+    }
+    for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      for (let lane = 1; lane < 16; lane++) {
+        let x = dx ? (dx > 0 ? box.x1 : box.x0) : Math.round(box.x0+(box.x1-box.x0)*lane/16);
+        let y = dy ? (dy > 0 ? box.y1 : box.y0) : Math.round(box.y0+(box.y1-box.y0)*lane/16);
+        for (let step = 0; step < 16 && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1; step++, x-=dx, y-=dy) {
+          if (weight(y*W+x) < 192) continue;
+          const point = spot(x,y,dx,dy);
+          if (point) return { point };
+          break;
+        }
+      }
+    }
+    return null;
+  }
+
+  function suggestNextPhotoPart() {
+    if (S.recolor.scope !== 'local' || S.tool !== 'recolor') return;
+    const id = recolorRequest;
+    const inspect = () => {
+      if (id !== recolorRequest || S.tool !== 'recolor' || S.drag || !S.lastDrawingSource || recolorWeightKey()) return;
+      nextPartHint = findAdjacentUnpaintedPart(S.lastDrawingSource);
+      if (nextPartHint) { updateRecolorBar(); requestRender(); }
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(inspect);
+    else setTimeout(inspect, 80);
+  }
+
   // Keep the same lifetime as the existing last-applied spray range. Encode only
   // when the player asks to remember it, including exclusions outside its bounds.
   function appliedPhotoRange(weights, bounds) {
@@ -2271,14 +2367,14 @@
   }
 
   function changePhotoProtection(parts) {
+    nextPartHint = null;
     S.photoProtections = parts;
     const oldBounds = photoProtectionBounds;
-    const preview = S.recolor.previewOn || !!recolorPreviewTimer;
+    dismissRecolorPreview();
     ++recolorPreviewRequest; ++applySequence;
     rebuildPhotoProtection();
     if (recolorWeightKey() && S.recolor.count) {
       updateRecolorRangeOverlay(unionBounds(oldBounds, photoProtectionBounds));
-      if (preview) scheduleRecolorPreview(0);
     }
     markProjectDirty('更新改色保护');
     document.dispatchEvent(new Event('photo-protection-change'));
@@ -2379,6 +2475,7 @@
     const list = $('#photoPartList');
     if (id === undefined) $('#photoPartsPanel').open = S.photoParts.length > 0;
     if (listedPhotoParts === S.photoParts) { updatePhotoPartControls(); return; }
+    nextPartHint = null;
     listedPhotoParts = S.photoParts;
     delete $('#photoPartGroupStatus').dataset.ids;
     list.replaceChildren();
@@ -2482,7 +2579,7 @@
     }
     const parts = S.photoParts.filter(part => ids.has(part.id)), partIds = parts.map(part => part.id);
     if (parts.length === 1 && photoPartDraft?.part === parts[0] && !photoPartDraft.modified &&
-        !S.recolor.repairing && S.recolor.previewOn && S.recolor.previewCount && !recolorPreviewTimer &&
+        !S.recolor.repairing && S.recolor.previewOn && S.recolor.previewCount &&
         previewFrame?.request === recolorPreviewRequest) {
       cancelPartChoice();
       photoPartDraft.partIds = partIds;
@@ -2590,6 +2687,7 @@
       '已调出' + part.name + '的选区，可以修正、预览或应用');
     markProjectDirty('调出未应用的试色范围');
     updateRecolorUI(); applyCursor(); requestRender();
+    // The checkbox is explicitly labelled “一起试漆”. Loading an individual mask stays blue.
     if (partIds && !S.transparent) previewRecolor();
   }
 
@@ -2856,6 +2954,19 @@
     drawArmorOverlay();
     drawPhotoBackground();
     drawRecolorRangeOverlay();
+    if (nextPartHint && S.tool === 'recolor' && !appliedRepairMode && !S.recolor.maskPending && !recolorWeightKey()) {
+      vctx.save();
+      vctx.translate(x, y); vctx.scale(S.zoom, S.zoom);
+      vctx.strokeStyle = 'rgba(42, 156, 161, .78)';
+      vctx.lineWidth = 1.25 / S.zoom;
+      if (nextPartHint.point) {
+        vctx.setLineDash([2/S.zoom,2/S.zoom]);
+        vctx.beginPath();
+        vctx.arc(nextPartHint.point.x,nextPartHint.point.y,Math.min(3,7/S.zoom),0,2*Math.PI);
+        vctx.stroke();
+      } else vctx.stroke(nextPartHint.path);
+      vctx.restore();
+    }
     if (inspectedProtection) {
       const { mask, canvas } = inspectedProtection;
       vctx.drawImage(canvas, S.panX + mask.x0*S.zoom, S.panY + mask.y0*S.zoom, canvas.width*S.zoom, canvas.height*S.zoom);
@@ -2976,7 +3087,7 @@
   }
 
   function drawBrushCursor() {
-    const repair = S.tool === 'recolor' && (S.recolor.repairing || appliedRepairMode);
+    const repair = S.tool === 'recolor' && selectionBrushCursor();
     const correcting = S.tool === 'recolor' && S.recolor.backgroundMode;
     drawBrushStrokeSample();
     if (heldOverview || !brushCursorTool() || !S.pointer.inside || !S.img || S.recolor.picking || compareActive() || variantPress?.frame) {
@@ -3901,19 +4012,52 @@
     const button = document.createElement('button');
     const chip = document.createElement('span');
     const name = document.createElement('span');
-    const end = document.createElement('span');
     button.type = 'button';
     button.className = 'paint-library-choice';
     button.dataset.paintCode = paint.code;
     button.title = PaintLibrary.label(paint);
     chip.className = 'paint-library-chip';
     chip.style.backgroundColor = paint.hex;
-    name.textContent = paint.code + ' ' + paint.name;
-    end.className = 'paint-library-detail';
-    end.textContent = detail;
-    button.append(chip, name, end);
+    name.textContent = detail === undefined ? paint.code : paint.code + ' ' + paint.name;
+    button.append(chip, name);
+    if (detail === undefined) button.setAttribute('aria-label', button.title);
+    else {
+      const end = document.createElement('span');
+      end.className = 'paint-library-detail';
+      end.textContent = detail;
+      button.append(end);
+    }
     button.addEventListener('click', () => setColor(paint.hex, paint.code));
     return button;
+  }
+
+  const recentPaintKey = 'gundam-paint-lab.recent-library-paints';
+  let recentPaintCodes = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(recentPaintKey));
+    if (Array.isArray(saved)) recentPaintCodes = [...new Set(saved.map(code => PaintLibrary.get(code)?.code).filter(Boolean))].slice(0, 5);
+  } catch { /* Preferences can be unavailable in local-file mode. */ }
+
+  function renderRecentPaints() {
+    const list = $('#paintLibraryRecents');
+    if (!recentPaintCodes.length) {
+      const empty = document.createElement('span');
+      empty.className = 'recents-empty';
+      empty.textContent = '从漆库选过的漆会出现在这里';
+      list.replaceChildren(empty);
+      return;
+    }
+    const focused = list.contains(document.activeElement) && document.activeElement.dataset.paintCode;
+    const buttons = recentPaintCodes.map(code => paintChoice(PaintLibrary.get(code)));
+    list.replaceChildren(...buttons);
+    if (focused) buttons.find(button => button.dataset.paintCode === focused)?.focus({ preventScroll: true });
+  }
+
+  function rememberLibraryPaint(code) {
+    if (!code || code === recentPaintCodes[0]) return;
+    recentPaintCodes = [code, ...recentPaintCodes.filter(other => other !== code)].slice(0, 5);
+    try { localStorage.setItem(recentPaintKey, JSON.stringify(recentPaintCodes)); } catch { /* Keep the session list. */ }
+    renderRecentPaints();
   }
 
   function renderPaintLibrary() {
@@ -3952,6 +4096,7 @@
     hex = normalizeHex(hex);
     S.color = hex;
     S.paintLibraryCode = PaintLibrary.forColor(paintCode, hex)?.code || '';
+    rememberLibraryPaint(S.paintLibraryCode);
     S.transparent = false;
     paintAssists.useColor(hex);
     el.colorInput.value = hex;
@@ -3962,8 +4107,7 @@
     updateColorSwatch();
     markActiveSwatches();
     updateFilterPaintHint();
-    if (S.recolor.previewOn && recolorWeightKey()) scheduleRecolorPreview(0);
-    else updateRecolorUI();
+    if (!dismissRecolorPreview()) updateRecolorUI();
     renderPaintLibraryTarget();
     markProjectDirty('选择颜色');
   }
@@ -4283,7 +4427,9 @@
     return cache.map;
   }
 
-  function invalidateRecolorWork(imageChanged) {
+  function invalidateRecolorWork(imageChanged, thresholdJob = null) {
+    if (thresholdJob !== thresholdSelection) thresholdSelection = null;
+    nextPartHint = null;
     if (paintComparison) closePaintComparison(false);
     cancelPartChoice();
     el.pickFeedback.hidden = true;
@@ -4554,8 +4700,7 @@
     return peekRecolorField(recolorPaint, 'weights') === weights ? peekRecolorField(recolorPaint, 'references') : null;
   }
 
-  let recolorPreviewTimer = 0;
-  let recolorRebuildTimer = 0;
+  let recolorRebuildTimer = 0, thresholdSelection = null;
 
   function recolorPack(r, g, b) {
     return (((r & 255) << 16) | ((g & 255) << 8) | (b & 255)) >>> 0;
@@ -4572,8 +4717,6 @@
 
   function clearRecolorPreviewLayers() {
     recolorPreviewRequest++;
-    clearTimeout(recolorPreviewTimer);
-    recolorPreviewTimer = 0;
     S.recolor.previewCount = 0;
     S.recolor.previewOn = false;
   }
@@ -4683,7 +4826,6 @@
     S.recolor.materialReferenceY = null; S.recolor.paintReferenceY = null; S.recolor.exclusionMask = null;
     invalidateRecolorWork(true);
     S.recolor.seeds = [];
-    clearTimeout(recolorPreviewTimer);
     clearTimeout(recolorRebuildTimer);
     if (!S.W || !S.H || !S.srcCanvas) return;
     const wasPicking = S.recolor.picking;
@@ -4768,6 +4910,7 @@
     el.splitTolerance.disabled = frozen;
     el.thresholdFields.hidden = !thresholds;
     el.recolorTolerance.closest('.field').hidden = !!thresholds;
+    $('#recolorAdvancedActive').hidden = !thresholds;
     if (thresholds) {
       for (const { key, input, output } of thresholdControls) {
         input.value = thresholds[key];
@@ -5015,10 +5158,10 @@
     if (r.frozen) {
       repairPicks.push({ seed: { ...seed, wholePart: true }, expandedSeed: seed,
         debug: { ...r.debug, seed: { x: seed.x, y: seed.y }, wholePart: true } });
-      return appendToRepairedSelection(r.previewOn);
+      return appendToRepairedSelection();
     }
     seed.wholePart = true;
-    return refreshRecolorSelection(r.previewOn, null, startAutomaticAddition({ expandedSeed: seed, bytes: 64 }));
+    return refreshRecolorSelection(null, startAutomaticAddition({ expandedSeed: seed, bytes: 64 }));
   }
 
   /* 画布上方的选择性改色工具条 */
@@ -5054,7 +5197,8 @@
     updateAdditionControls();
     el.subtractConfirm.hidden = !removalProposal;
 
-    const directBrush = repairing && directSelectionTool === 'brush';
+    const directBrush = (repairing || !frozen) && !appliedRepairMode && directSelectionTool === 'brush';
+    $('#recolorAppendShortcut').hidden = S.recolor.scope !== 'local';
     const directPick = frozen && !repairing && directSelectionTool === 'pick';
     for (const [id, erase] of [['recolorSelectBrush', false], ['recolorSelectEraser', true]]) {
       const button = $('#' + id);
@@ -5065,7 +5209,7 @@
     }
     el.recolorBar.classList.toggle('direct-selection-tool', directBrush);
     $('#recolorLegacyRepairTools').hidden = directBrush;
-    el.recolorModePick.classList.toggle('active', mode === 'pick' && (!frozen || directPick) && !appliedRepairMode && !S.recolor.backgroundMode && !correctionIntent);
+    el.recolorModePick.classList.toggle('active', mode === 'pick' && !directBrush && (!frozen || directPick) && !appliedRepairMode && !S.recolor.backgroundMode && !correctionIntent);
     el.recolorModePick.disabled = brushing;
     el.recolorModeRect.classList.toggle('active', mode === 'rect');
     el.recolorModeLasso.classList.toggle('active', mode === 'lasso');
@@ -5139,13 +5283,15 @@
     } else if (S.recolor.target == null) {
       info = mode === 'pick' ? '点击画面取色' : '拖动框选区域';
     } else if (!hasRange && appliedRepairSession?.active) {
-      info = '已应用 · 可修正这次改色';
+      info = directBrush && !S.recolor.repairErase ? '已应用 · 用选取笔标出下一块' : '已应用 · 点击下一块装甲取色';
     } else if (!hasRange) {
       info = '点击画面重新取色，或调整容差重新标记';
     } else {
       info = '已标记 ' + S.recolor.count.toLocaleString() + ' px · ' +
         S.recolor.targetHex.toUpperCase() + (recolorRestricted() ? ' · 限选区' : '');
     }
+    if (!hasRange && nextPartHint && !appliedRepairMode) info += nextPartHint.part
+      ? ' · 可选「' + nextPartHint.part.name + '」' : ' · 虚线圈标出附近可取色的位置';
     el.recolorBarInfo.textContent = recolorScopeLabel() + ' · ' + info;
 
     if (straightRepairMode && !S.recolor.maskPending && (repairing || appliedRepairMode)) {
@@ -5182,6 +5328,7 @@
     clearRecolorCorrection();
     cancelBackgroundMode();
     if (mode === 'pick' && returnToDirectSelectionPicker()) return;
+    if (mode !== 'pick') directSelectionTool = null;
     if (S.recolor.frozen) {
       if (mode !== 'pick' || S.drag) return;
       cancelRecolorPending(true);
@@ -5262,6 +5409,7 @@
   }
 
   function startRecolorPick() {
+    directSelectionTool = null;
     closeAppliedRepair();
     if (!S.img || S.processing) return;
     clearRecolorCorrection();
@@ -5472,7 +5620,6 @@
         if (result && seeds === S.recolor.seeds && S.tool === 'recolor') return sampleRecolorAt(ix, iy, true, pointer);
       });
     }
-    const resumePreview = additive && S.recolor.scope === 'local' && S.recolor.previewOn;
     if (!S.img || S.processing || !S.recolorImage ||
         (frozen && (!additive || S.recolor.scope !== 'local' || S.drag))) return;
     const x = workPixel(ix), y = workPixel(iy);
@@ -5548,7 +5695,7 @@
     };
     if (frozen) {
       repairPicks.push({ seed, debug });
-      if (repairPicks.length === 1) return appendToRepairedSelection(resumePreview);
+      if (repairPicks.length === 1) return appendToRepairedSelection();
       return;
     }
     S.recolor.debug = debug;
@@ -5570,7 +5717,7 @@
     S.recolor.count = 0;
     el.badge.textContent = TOOL_HINTS[S.tool] || '';
     applyCursor();
-    return refreshRecolorSelection(resumePreview, { hex: debug.targetHex, repaint }, addition);
+    return refreshRecolorSelection({ hex: debug.targetHex, repaint }, addition);
   }
 
   function positionPickFeedback() {
@@ -5601,9 +5748,9 @@
     };
   }
 
-  function refreshRecolorSelection(resumePreview = false, pick = null, addition = null) {
+  function refreshRecolorSelection(pick = null, addition = null, thresholdJob = null) {
     if (addition) comparingAdditions.add(addition);
-    const job = rebuildRecolorSelection(resumePreview, pick, addition).finally(() => {
+    const job = rebuildRecolorSelection(pick, addition, thresholdJob).finally(() => {
       comparingAdditions.delete(addition);
       if (pendingAutoSelection === job) pendingAutoSelection = null;
     });
@@ -5611,13 +5758,14 @@
     return job;
   }
 
-  async function rebuildRecolorSelection(resumePreview, pick, addition) {
+  async function rebuildRecolorSelection(pick, addition, thresholdJob) {
     if (S.recolor.frozen) return;
     if (!addition) clearAdditionFeedback();
     // Rebuild from the original seeds so edge repair gets the same rejected
     // boundary information as the core, even when only the edge tier changed.
     S.recolor.coreWeights = null;
-    invalidateRecolorWork(false);
+    invalidateRecolorWork(false, thresholdJob);
+    const thresholdVersion = thresholdJob?.version;
     const id = recolorRequest, version = recolorImageVersion, image = S.recolorImage, generation = loadGen;
     const started = performance.now();
     clearTimeout(recolorRebuildTimer);
@@ -5625,9 +5773,10 @@
     // Keep committed material/history, release the superseded candidate before budgeting the next one.
     recolorPaint = null;
     S.recolor.pendingMaterialWeights = S.recolor.weights = S.recolor.diagnostics = null;
-    S.recolor.pendingMaterialCount = S.recolor.count = 0;
+    S.recolor.pendingMaterialCount = 0;
     selectionDiagnosticsInputs = [];
-    clearRecolorOutline();
+    // The last completed blue mask still belongs to these seeds. It is display-only while pending.
+    if (!thresholdJob) { S.recolor.count = 0; clearRecolorOutline(); }
     if (!S.img || S.processing || S.recolor.target == null || !image || !S.recolor.seeds.length) {
       S.recolor.maskPending = false; updateRecolorUI(); return;
     }
@@ -5728,7 +5877,7 @@
     S.recolorRangeOverlay = null;
     if (sparseOverlay?.protection === photoProtectionRevision) adoptRecolorField(S, 'recolorRangeOverlay', sparseOverlay.overlay);
     else if (result.count) updateRecolorRangeOverlay(result.diagnostics?.bbox, result.rangeOverlay);
-    S.recolor.maskPending = false;
+    S.recolor.maskPending = !!thresholdJob && thresholdVersion !== thresholdJob.version;
     S.recolor.limited = !!result.limited;
     S.recolor.timings.readyMs = performance.now() - started;
     const rangeLabel = recolorScopeLabel() + ' · 已标记 ' +
@@ -5758,14 +5907,7 @@
     }
     updateRecolorUI(); requestRender();
     markPhotoTrialChanged();
-    if (resumePreview) await previewCorrectedRange();
     return result;
-  }
-
-  function previewCorrectedRange() {
-    const r = S.recolor;
-    if (usesRecolorDraft() && r.mode === 'pick' && !r.picking && !r.repairing &&
-        !r.backgroundMode && r.count && !S.transparent) return previewRecolor();
   }
 
   function clearRecolorCorrection() {
@@ -5786,7 +5928,7 @@
     }
     r.seeds = [first];
     clearRecolorCorrection();
-    return refreshRecolorSelection(false);
+    return refreshRecolorSelection();
   }
 
   function setRecolorRepairErase(erase) {
@@ -5853,19 +5995,17 @@
     if (!removalProposal || removalProposal.key !== recolorWeightKey() || S.recolor.maskPending || S.processing) return;
     const indices = removalProposal.indices;
     const exclude = correctionIntent === 'exclude';
-    const resumePreview = S.recolor.previewOn;
     clearRecolorCorrection();
     if (exclude) {
       if (!S.recolor.exclusionMask) S.recolor.exclusionMask = new Uint8Array(S.W * S.H);
       for (const p of indices) S.recolor.exclusionMask[p] = 1;
       exclusionRevision++;
       recordRecolorExclusion(indices);
-      return refreshRecolorSelection(resumePreview);
+      return refreshRecolorSelection();
     }
     const removed = applyRecolorRepairRemoval(indices);
     setRecolorStatus('已从选区减去 ' + removed.toLocaleString() + ' px。可预览、继续擦除或撤销本次减选。');
     updateRecolorUI(); applyCursor(); requestRender();
-    if (resumePreview && removed) return previewCorrectedRange();
   }
 
   function excludeCurrentRecolorComponent(x, y) {
@@ -5908,31 +6048,55 @@
     startRecolorPick();
   }
 
-  function scheduleRecolorPreview(delay) {
-    clearTimeout(recolorPreviewTimer);
-    recolorPreviewTimer = setTimeout(function () {
-      recolorPreviewTimer = 0;
-      renderRecolorPreview();
-    }, delay == null ? 80 : delay);
+  function dismissRecolorPreview() {
+    if (!S.recolor.previewOn) return false;
+    clearRecolorPreviewLayers();
+    updateRecolorUI();
+    requestRender();
+    return true;
   }
 
-  let thresholdPreviewRequest = -1;
-  function scheduleRecolorRebuild(delay, resumePreview = false) {
+  function scheduleRecolorRebuild(delay) {
     if (S.recolor.frozen) return;
     S.recolor.coreWeights = null;
     invalidateRecolorWork(false);
-    if (resumePreview) thresholdPreviewRequest = recolorRequest;
     clearTimeout(recolorRebuildTimer);
     S.recolor.maskPending = true;
     updateRecolorUI();
-    recolorRebuildTimer = setTimeout(function () {
+    recolorRebuildTimer = setTimeout(() => {
       recolorRebuildTimer = 0;
-      const job = refreshRecolorSelection(resumePreview);
-      if (resumePreview) {
-        const id = thresholdPreviewRequest = recolorRequest;
-        job.finally(() => { if (thresholdPreviewRequest === id) thresholdPreviewRequest = -1; });
+      refreshRecolorSelection();
+    }, delay);
+  }
+
+  async function updateThresholdSelection() {
+    if (thresholdSelection) {
+      thresholdSelection.version++;
+      return;
+    }
+    const job = { version: 0 };
+    invalidateRecolorWork(false);
+    thresholdSelection = job;
+    clearRecolorPreviewLayers();
+    S.recolor.maskPending = true;
+    setRecolorStatus('正在计算颜色范围…');
+    updateRecolorUI();
+    try {
+      while (thresholdSelection === job) {
+        // Allow one completed mask to reach the screen, then sample the latest controls.
+        await new Promise(requestAnimationFrame);
+        if (thresholdSelection !== job) return;
+        const version = job.version;
+        await refreshRecolorSelection(null, null, job);
+        if (thresholdSelection !== job) return;
+        if (job.version === version) {
+          thresholdSelection = null;
+          return;
+        }
       }
-    }, delay == null ? 110 : delay);
+    } finally {
+      if (thresholdSelection === job) thresholdSelection = null;
+    }
   }
 
   /* 颜色变化 / 选区变化后，局部重新计算 Color Range Selection */
@@ -6300,7 +6464,8 @@
   }
 
   function returnToDirectSelectionPicker() {
-    if (directSelectionTool !== 'brush' || !S.recolor.repairing) return false;
+    if (directSelectionTool !== 'brush') return false;
+    if (!S.recolor.repairing) { directSelectionTool = null; return false; }
     if (S.drag?.type === 'recolorRepair') endRecolorRepairStroke(null, true);
     if (S.drag) return false;
     directSelectionTool = 'pick';
@@ -6343,7 +6508,7 @@
     if (!S.recolor.repairing || S.drag) return;
     resetStraightRepair();
     S.recolor.repairing = false;
-    if (S.recolor.scope !== 'local') S.recolor.repairErase = false;
+    if (S.recolor.scope !== 'local' && directSelectionTool !== 'brush') S.recolor.repairErase = false;
     markPhotoTrialChanged();
     setRecolorStatus(S.recolor.count ? '修正完成，可以预览改色效果' : '选区为空，请补选或重新取色');
     updateRecolorUI(); applyCursor(); requestRender();
@@ -6432,12 +6597,12 @@
     return true;
   }
 
-  async function appendToRepairedSelection(resumePreview = false) {
+  async function appendToRepairedSelection() {
     const { seed, debug, expandedSeed } = repairPicks[0];
     const r = S.recolor, version = recolorImageVersion;
     const exclusions = repairExclusions || r.exclusionMask;
     invalidateRecolorWork(false);
-    if (!resumePreview) clearRecolorPreviewLayers();
+    clearRecolorPreviewLayers();
     const id = recolorRequest;
     r.maskPending = true;
     setRecolorStatus('正在补选点击的漆面…');
@@ -6494,8 +6659,7 @@
     else noteEmptyAddition();
     repairPicks.shift();
     updateRecolorUI(); requestRender();
-    if (repairPicks.length) return appendToRepairedSelection(resumePreview);
-    if (resumePreview && !r.previewOn && result) return previewCorrectedRange();
+    if (repairPicks.length) return appendToRepairedSelection();
   }
 
   function saveRepairPatch(patch) {
@@ -7581,9 +7745,7 @@
     S.recolor.coreWeights = null;
     invalidateRecolorWork(false);
     S.recolor.seeds = [];
-    clearTimeout(recolorPreviewTimer);
     clearTimeout(recolorRebuildTimer);
-    recolorPreviewTimer = 0;
     recolorRebuildTimer = 0;
     S.recolor.weights = null;
     S.recolor.count = 0;
@@ -7654,12 +7816,12 @@
       weights !== recolorWeightKey() || color !== currentPaintColor() || protection !== photoProtectionRevision || settings[2] !== S.recolor.transferMode || activeFilterExposure() !== filterExposure || S.transparent || S.processing;
     if (cancelled()) return;
     const confirmedPreview = !!writePreview && frame === previewFrame && frame?.request === recolorPreviewRequest &&
-      !recolorPreviewTimer && settings.every((value, i) => value === frame.settings[i]);
+      settings.every((value, i) => value === frame.settings[i]);
     if (writePreview && !confirmedPreview) {
       toast('试色已经更新，请确认画面后重新导出');
       return;
     }
-    const usePreview = confirmedPreview || (previewFrame?.version === recolorImageVersion && previewFrame.weights?.deref() === weights &&
+    const usePreview = confirmedPreview || (previewFrame?.request === recolorPreviewRequest && previewFrame.version === recolorImageVersion && previewFrame.weights?.deref() === weights &&
       previewFrame.hasEdges === !!edgeSamples && previewFrame.edges?.deref() === (edgeSamples || undefined) &&
       settings.every((value, i) => value === previewFrame.settings[i]));
     const trackCoats = hdFilter || !!S.recolor.paintCoats;
@@ -7765,8 +7927,15 @@
 
     const applied = appliedPhotoRange(weights, rect);
     const libraryPartPaint = describePartPaint(color);
+    const keepBrush = !writePreview && S.tool === 'recolor' && (S.recolor.repairing || directSelectionTool === 'brush');
+    const keepErase = S.recolor.repairErase;
     recoveredPhotoTrial = false;
     finishRecolorRepair();
+    if (keepBrush) {
+      // Arm the tool without creating an empty edit that would intercept Undo.
+      directSelectionTool = 'brush';
+      S.recolor.repairErase = keepErase;
+    }
     invalidateRecolorWork(true);
     if (S.color !== color) setColor(color);
     S.lastDrawingSource = applied;
@@ -7807,9 +7976,10 @@
       result.count.toLocaleString() + ' px。' + (correction ? '可以修正这次改色。' : '内存不足，无法保留这次改色的修正数据。'),
       correction ? 'ok' : 'warn'
     );
-    updateRecolorUI();
+    updateRecolorUI(); applyCursor();
     render();
     rememberColor(S.color);
+    suggestNextPhotoPart();
     S.recolor.timings.applyMs = performance.now() - applyStarted - outputWaitMs;
     return true;
   }
@@ -8063,13 +8233,11 @@
       const from = back ? repairUndo : repairRedo, to = back ? repairRedo : repairUndo;
       const patch = from.pop();
       if (patch) {
-        const resumePreview = r.previewOn;
         clearAdditionFeedback();
         swapRepairPatch(patch);
         to.push(patch);
         markPhotoTrialChanged();
         setRecolorStatus(back ? '已撤销上一步选区修正' : '已重做一步选区修正');
-        if (resumePreview) previewCorrectedRange();
       }
       updateRecolorUI(); applyCursor(); requestRender();
       return true;
@@ -8087,7 +8255,7 @@
         exclusionRevision++;
       }
       to.push(step);
-      refreshRecolorSelection(r.previewOn);
+      refreshRecolorSelection();
     }
     return true;
   }
@@ -9011,7 +9179,7 @@
     else if (!S.drag && S.tool === 'recolor' && correctionIntent) view.style.cursor = 'crosshair';
     else if (!S.drag && S.tool === 'recolor' && S.recolor.picking) view.style.cursor = 'copy';
     else if (!S.drag && S.tool === 'recolor') {
-      view.style.cursor = S.recolor.repairing || appliedRepairMode ? 'none' : S.recolor.frozen && directSelectionTool !== 'pick' ? 'default' :
+      view.style.cursor = selectionBrushCursor() ? 'none' : S.recolor.frozen && directSelectionTool !== 'pick' ? 'default' :
         (S.recolor.mode === 'pick' ? 'copy' : 'crosshair');
     }
     else if (!S.drag && S.tool === 'pan') view.style.cursor = 'grab';
@@ -9115,6 +9283,15 @@
         }
       }
       return;
+    }
+    if (S.tool === 'recolor' && directSelectionTool === 'brush' && !S.recolor.frozen && !S.recolor.maskPending &&
+        !e.shiftKey && (e.button === 0 || e.button === 2)) {
+      if (!recolorWeightKey() && S.recolor.repairErase) {
+        if (e.button === 0) sampleRecolorAt(pt.x, pt.y, false, e);
+        e.preventDefault();
+        return;
+      }
+      beginRecolorRepair(true);
     }
     if (S.tool === 'recolor' && S.recolor.frozen) {
       if (directSelectionTool === 'pick' && e.button === 0 && !e.shiftKey && !S.recolor.maskPending) {
@@ -9410,9 +9587,14 @@
     else if (hadHover || correctionIntent || !['recolor','picker','pan'].includes(S.tool)) requestRender();
   }
 
+  function selectionBrushCursor() {
+    return S.recolor.repairing || appliedRepairMode || directSelectionTool === 'brush' &&
+      !S.recolor.frozen && !S.recolor.maskPending && (!S.recolor.repairErase || !!recolorWeightKey());
+  }
+
   function brushCursorTool() {
     return S.tool === 'brush' || S.tool === 'paintbrush' || S.tool === 'eraser' ||
-      S.tool === 'recolor' && (S.recolor.repairing || appliedRepairMode || S.recolor.backgroundMode);
+      S.tool === 'recolor' && (selectionBrushCursor() || S.recolor.backgroundMode);
   }
 
   let cursorQueued = false;
@@ -9735,7 +9917,10 @@
       (S.recolor.frozen || S.recolor.maskPending || !!recolorWeightKey());
     const correcting = S.recolor.backgroundMode;
     if (keepDraft && S.drag && tool !== S.tool) return;
-    if (tool !== S.tool) resetStraightRepair();
+    if (tool !== S.tool) {
+      resetStraightRepair(); nextPartHint = null;
+      if (!keepDraft) directSelectionTool = null;
+    }
     closeAppliedRepair();
     if (!keepDraft) {
       clearRecolorCorrection();
@@ -11145,7 +11330,7 @@
     while (current() && color === currentPaintColor()) {
       signal?.throwIfAborted();
       if (!S.recolor.previewOn) throw new Error('当前没有可用的未应用试色');
-      if (!S.recolor.maskPending && !recolorPreviewTimer && previewFrame?.request === recolorPreviewRequest &&
+      if (!S.recolor.maskPending && previewFrame?.request === recolorPreviewRequest &&
           previewFrame.settings[1] === color) {
         if (currentSchemeHasPreview()) return S.recolorPreviewCanvas;
         throw new Error('这次试色没有可导出的变化');
@@ -11223,9 +11408,7 @@
       if (S.renderMode === '3d' && r.previewOn && !compareActive() && !variantPress?.frame) {
         if (r.maskPending) { toast('正在更新试色范围，请稍候再导出'); return; }
         // A colour change may have scheduled the next frame just before the click.
-        if (recolorPreviewTimer || previewFrame?.request !== recolorPreviewRequest) {
-          clearTimeout(recolorPreviewTimer);
-          recolorPreviewTimer = 0;
+        if (previewFrame?.request !== recolorPreviewRequest) {
           if (await renderRecolorPreview() === undefined) return;
         }
         if (r.previewCount && S.recolorPreviewCanvas) {
@@ -11797,14 +11980,10 @@
       S.recolor.filterExposure = normalizeFilterExposure(event.target.valueAsNumber);
       syncFilterExposure();
       queueCompareCrops();
-      // Start periodically even during a continuous drag, and use the
-      // usual tile budget and stale-frame checks for the expensive work.
-      if (recolorWeightKey() && !S.transparent && !recolorPreviewTimer) scheduleRecolorPreview(40);
+      if (paintComparison) renderRecolorPreview();
+      else dismissRecolorPreview();
     });
-    $('#recolorFilterExposure').addEventListener('change', () => {
-      markProjectDirty('调整滤镜明暗');
-      if (recolorWeightKey() && !S.transparent && recolorPreviewTimer) scheduleRecolorPreview(0);
-    });
+    $('#recolorFilterExposure').addEventListener('change', () => markProjectDirty('调整滤镜明暗'));
     el.recolorPickBtn.addEventListener('click', function () {
       if (S.recolor.picking) stopRecolorPick();
       else startRecolorPick();
@@ -11814,11 +11993,12 @@
       if (r.frozen) return updateRecolorUI();
       const before = recolorToleranceKey();
       update(r);
-      if (r.target != null && before !== recolorToleranceKey()) {
-        const resume = r.previewOn || thresholdPreviewRequest === recolorRequest;
-        clearRecolorPreviewLayers();
-        setRecolorStatus('正在计算颜色范围…');
-        scheduleRecolorRebuild(130, resume);
+      if (r.seeds.length && before !== recolorToleranceKey()) {
+        updateThresholdSelection();
+        if (thresholdSelection?.version) {
+          el.recolorToleranceVal.textContent = r.tolerance;
+          for (const { key, output } of thresholdControls) if (r.thresholds) output.value = r.thresholds[key];
+        }
       } else updateRecolorUI();
       markProjectDirty('调整颜色容差');
     }
@@ -11878,7 +12058,7 @@
       S.recolor.preciseSelection = this.checked;
       if (S.recolor.target != null && S.recolor.seeds.length) {
         clearRecolorCorrection();
-        refreshRecolorSelection(false);
+        refreshRecolorSelection();
       } else updateRecolorUI();
       markProjectDirty('调整点选方式');
     });
@@ -12491,6 +12671,7 @@
     drawBrushPreviews();
     buildPalette();
     renderRecents();
+    renderRecentPaints();
     renderPaintLibrary();
     setColor(S.color);
     S.pen = freshPenState();

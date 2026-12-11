@@ -519,6 +519,14 @@
                 <output class="paint-library-selected" id="paintLibrarySelected" aria-live="polite" hidden></output>
               </div>
             </div>
+            <div class="recolor-sec">
+              <div class="field">
+                <div class="field-top"><label for="recolorTolerance">颜色容差</label><span id="recolorToleranceVal">40</span></div>
+                <input type="range" id="recolorTolerance" min="0" max="500" step="1" value="40">
+              </div>
+              <p class="hint" id="recolorAdvancedActive" hidden>正在使用高级阈值，可在「高级设置」中调整。</p>
+              <p class="hint" id="recolorSelectedPixels" role="status" hidden></p>
+            </div>
             <div class="recolor-sec" id="recolorFilterExposureField">
               <div class="field">
                 <div class="field-top"><label for="recolorFilterExposure">滤镜明暗</label><output id="recolorFilterExposureValue" for="recolorFilterExposure">0%</output></div>
@@ -526,6 +534,10 @@
               </div>
               <p class="hint" id="recolorFilterLabHint">0% 使用目标色的明暗，原片保留亮面与阴影。接近纯黑或纯白时，可调范围会缩小。</p>
               <p class="hint" id="recolorFilterHint" hidden>0% 就会用上目标漆的深色；原照片仍决定零件哪里亮、哪里暗。</p>
+            </div>
+            <div class="recolor-sec">
+              <div class="recents-label" id="paintLibraryRecentsLabel">最近选过的漆</div>
+              <div id="paintLibraryRecents" role="group" aria-labelledby="paintLibraryRecentsLabel"></div>
             </div>
             <section class="paint-library-nearest" id="paintLibraryNearest" aria-labelledby="paintLibraryNearestTitle" hidden>
               <h3 id="paintLibraryNearestTitle">最接近的 3 瓶漆</h3>
@@ -601,10 +613,6 @@
             <label class="check" title="沿零件边界选漆面，保留连续阴影；关闭可对照旧版"><input type="checkbox" id="recolorPreciseSelection" checked><span class="box"></span>精准点选</label>
             <label for="recolorEdgeExpand">边缘补选（处理像素）</label>
             <select id="recolorEdgeExpand"><option value="0">原范围</option><option value="1">补 1 像素</option><option value="2" selected>补 2 像素</option><option value="3">补 3 像素</option><option value="4">补 4 像素</option><option value="5">补 5 像素</option></select>
-            <div class="field">
-              <div class="field-top"><label for="recolorTolerance">颜色容差</label><span id="recolorToleranceVal">40</span></div>
-              <input type="range" id="recolorTolerance" min="0" max="500" step="1" value="40">
-            </div>
             <label class="check"><input type="checkbox" id="recolorSplitTolerance" aria-controls="recolorThresholdFields"><span class="box"></span>高级阈值</label>
             <div id="recolorThresholdFields" hidden>
               <div class="field">
@@ -621,7 +629,6 @@
               </div>
               <button type="button" class="btn ghost small" id="resetRecolorThresholds" title="恢复颜色容差 40，使用单个滑条">恢复默认</button>
             </div>
-            <p class="hint" id="recolorSelectedPixels" role="status" hidden></p>
             <div class="field">
               <div class="field-top"><label for="recolorCoverage">明暗选取范围</label><span id="recolorCoverageVal">70</span></div>
               <input type="range" id="recolorCoverage" min="0" max="100" step="1" value="70" title="调整同种漆面中参与改色的明暗范围">
@@ -777,6 +784,7 @@
           <span class="recolor-preview-state" id="recolorPreviewState" role="status" hidden>正在预览 · 尚未应用</span>
           <span class="recolor-info" id="recolorBarInfo">点击画面取色</span>
         </div>
+        <p class="recolor-shortcuts">R 取色 · <span id="recolorAppendShortcut">Shift＋点击追加 · </span>Ctrl／⌘＋Z 撤销</p>
         <div class="paint-buttons">
           <button class="pen-act preview" type="button" id="recolorPreviewBtnBar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/></svg><span>预览</span></button>
           <button class="pen-act primary" type="button" id="recolorApplyBtnBar" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><span>应用改色</span></button>

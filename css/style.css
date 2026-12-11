@@ -1533,6 +1533,9 @@ body.panel-collapsed .paint-buttons { min-width:225px; }
 .paint-library-filters { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: .5rem; margin-top: .45rem; }
 .paint-library-list { display: grid; gap: .2rem; max-height: 14rem; overflow: auto; }
 .paint-library-selected { display: block; margin-top: .28rem; overflow-wrap: anywhere; font-size: .74rem; color: #4b3930; }
+#paintLibraryRecents { display: flex; flex-wrap: wrap; gap: .25rem; }
+#paintLibraryRecents button { width: auto; max-width: 100%; display: inline-flex; align-items: center; gap: .25rem; padding: .2rem .35rem; }
+.recolor-shortcuts { margin: 0 0 4px; color: var(--muted); font-size: 11px; }
 .paint-library-nearest { margin: .38rem 0 .52rem; }
 .paint-library-nearest h3 { margin: 0 0 .22rem; color: #5b4a3f; font-size: .75rem; font-weight: 600; }
 #toolPanel .paint-library-selected[hidden],

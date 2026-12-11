@@ -1,0 +1,229 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright');
+const { makeRecolorFixture } = require('./recolor-fixture.cjs');
+
+async function point(page, x, y) {
+  return page.evaluate(([x,y]) => {
+    const s = __paint.state, rect = document.querySelector('#view').getBoundingClientRect();
+    return [rect.left + s.panX + (x+.5)*s.zoom, rect.top + s.panY + (y+.5)*s.zoom];
+  }, [x,y]);
+}
+
+const ready = page => page.waitForFunction(() => __paint.state.recolor.count && !__paint.state.recolor.maskPending);
+const settle = page => page.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))));
+const clickAt = async (page,x,y) => page.mouse.click(...await point(page,x,y));
+async function range(page,id,n) {
+  await page.locator('#'+id).evaluate((el,n) => {
+    el.value = n;
+    for (const t of ['input','change']) el.dispatchEvent(new Event(t,{bubbles:true}));
+  }, n);
+}
+async function frames(page,x,y) {
+  await settle(page);
+  return page.evaluate(([x,y]) => {
+    const s = __paint.state, c = document.querySelector('#view'), b = c.getBoundingClientRect();
+    const k = (y*s.W+x)*4, raw = a => Array.from(a.slice(k,k+3));
+    const at = (c,x,y) => Array.from(c.getContext('2d').getImageData(x,y,1,1).data.slice(0,3));
+    return { paint:raw(s.recolorImage.data), source:raw(s.srcData.data),
+      trial:s.recolor.previewOn && s.recolorPreviewCanvas ? at(s.recolorPreviewCanvas,x,y) : null,
+      view:at(c,(s.panX+(x+.5)*s.zoom)*c.width/b.width,(s.panY+(y+.5)*s.zoom)*c.height/b.height),
+      generation:s.recolor.timings.previewRequest || 0, overlay:__paint.recolor.state().overlayVisible };
+  }, [x,y]);
+}
+async function trial(page,x,y) {
+  await page.locator('#recolorPreviewBtnBar').click();
+  await page.waitForFunction(() => __paint.state.recolor.previewOn && __paint.state.recolor.previewCount > 0);
+  const f = await frames(page,x,y);
+  assert.notDeepEqual(f.trial,f.source);
+  assert.deepEqual(f.paint,f.source);
+  return f.trial;
+}
+async function apply(page) {
+  const n = await page.evaluate(() => __paint.state.history.length);
+  await page.locator('#recolorApplyBtnBar').click();
+  await page.waitForFunction(n => __paint.state.history.length === n+1 && !__paint.state.recolor.count,n);
+}
+async function hotkey(page,key) {
+  await page.locator('#view').focus();
+  await page.keyboard.press(key);
+}
+async function downloadMatchesPaint(page) {
+  const wait = page.waitForEvent('download');
+  await page.locator('#exportBtn').click();
+  const bytes = await readFile(await (await wait).path());
+  const wrong = await page.evaluate(async bytes => {
+    const img = await createImageBitmap(new Blob([Uint8Array.from(bytes)],{type:'image/png'}));
+    const s = __paint.state, c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const ctx = c.getContext('2d'); ctx.drawImage(img,0,0); img.close();
+    const out = ctx.getImageData(0,0,c.width,c.height).data, expected = s.recolorImage.data;
+    if (out.length !== expected.length) return -1;
+    let different = 0;
+    for (let k=0;k<out.length;k++) if (out[k] !== expected[k]) different++;
+    return different;
+  }, Array.from(bytes));
+  assert.equal(wrong,0,'PNG contains just the applied photograph');
+}
+async function neighbor(page,gap) {
+  const image=await page.evaluate(gap=>{
+    const c=document.createElement('canvas');c.width=320+gap;c.height=224;
+    const ctx=c.getContext('2d');ctx.fillStyle='#d9dadd';ctx.fillRect(0,0,320,224);
+    ctx.fillStyle='#3662ab';ctx.fillRect(48,50,105,116);
+    ctx.fillStyle='#282929';ctx.fillRect(153,50,gap,116);
+    ctx.fillStyle='#b9823a';ctx.fillRect(153+gap,50,107,116);
+    return c.toDataURL('image/png').split(',')[1];
+  },gap);
+  await page.locator('#fileInput').setInputFiles({name:'generated-panels.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')});
+  await page.waitForFunction(w=>__paint.state.W===w&&!__paint.state.processing,320+gap);
+  await page.locator('[data-workflow="recolor"]').click();
+  assert.equal(await page.evaluate(()=>__paint.state.photoParts.length),0);
+  const crop=()=>page.evaluate(()=>{
+    const s=__paint.state,c=document.querySelector('#view'),b=c.getBoundingClientRect(),ctx=c.getContext('2d');
+    const scale=c.width/b.width;
+    const box=ctx.getImageData(Math.ceil((s.panX+155*s.zoom)*scale),Math.ceil((s.panY+53*s.zoom)*scale),
+      Math.floor(100*s.zoom*scale),Math.floor(108*s.zoom*scale));
+    return ProjectPersistence.encodeBytes(box.data);
+  });
+  await clickAt(page,110,102); await ready(page);
+  const before=await crop();
+  if (!gap) await page.locator('#recolorSelectEraser').click();
+  await trial(page,108,101); await apply(page);
+  const info=page.locator('#recolorBarInfo');
+  if(!gap) await page.waitForFunction(()=>document.querySelector('#recolorBarInfo').textContent.includes('附近'));
+  await page.waitForTimeout(180); await settle(page);
+  assert.equal((await info.textContent()).includes('附近'),!gap,'a dark intervening slot must not be crossed');
+  if(!gap) assert.notEqual(await crop(),before,'hint really appears on the display at the neighboring panel');
+  assert.equal(await page.evaluate(()=>__paint.state.recolor.count),0);
+  assert.equal((await frames(page,180,107)).trial,null);
+  await downloadMatchesPaint(page);
+  if (!gap) {
+    await clickAt(page,181,101); await ready(page);
+    const b=await frames(page,184,108); assert.equal(b.trial,null); assert.ok(b.overlay); assert.deepEqual(b.source,b.paint);
+    const eraser=page.locator('#recolorSelectEraser');
+    assert.equal(await eraser.getAttribute('aria-pressed'),'true');
+    await clickAt(page,184,108);
+    assert.equal(await page.evaluate(()=>__paint.state.recolor.weights[108*__paint.state.W+184]),0,'retained eraser edits the newly picked neighbor');
+    await apply(page);
+    await page.waitForTimeout(220);
+    assert.equal((await info.textContent()).includes('附近'),false,'the already coated first part is excluded');
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({channel:process.env.PAINT_TEST_BROWSER || 'msedge',headless:true});
+  try {
+    const page = await browser.newPage({offline:true,viewport:{width:1440,height:960},acceptDownloads:true});
+    const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+    const open=async()=> {
+      await page.goto(pathToFileURL(path.resolve(__dirname,'../index.html')).href);
+      const intro=page.locator('#onboardingDismiss');
+      if (await intro.isVisible()) await intro.click();
+      await page.locator('#fileInput').setInputFiles(await makeRecolorFixture(page));
+      await page.waitForFunction(()=>__paint.state.srcData && !__paint.state.processing);
+      await page.locator('[data-workflow="recolor"]').click();
+    };
+    await open();
+    await clickAt(page,250,130); await ready(page);
+    const first = await frames(page,258,145);
+    assert.ok(first.overlay);
+    assert.deepEqual(first.paint,first.source);
+    assert.notDeepEqual(first.view,first.source,'blue selection is visible on the actual display canvas');
+    await range(page,'recolorFilterExposure',-19);
+    await page.waitForTimeout(200);
+    const adjusted = await frames(page,258,145);
+    assert.equal(adjusted.generation,first.generation,'lightness alone must not render a trial');
+    assert.deepEqual(adjusted,first);
+    assert.ok(await page.locator('#recolorTolerance').isVisible());
+    assert.equal(await page.locator('#recolorAdvanced').evaluate(e=>e.open),false);
+    const recents=page.locator('#paintLibraryRecents button');
+    assert.equal(await recents.count(),0);
+    await page.locator('#paintLibraryPanel > summary').click();
+    for(const code of ['C2','H58']) await page.locator('#paintLibraryList [data-paint-code="'+code+'"]').click();
+    await page.locator('#paintLibraryPanel > summary').click();
+    await page.locator('#paintLibraryRecents [data-paint-code="C2"]').click();
+    assert.deepEqual(await frames(page,258,145),first);
+    const slider=page.locator('#recolorTolerance'); await slider.scrollIntoViewIfNeeded();
+    // Global colour range on this gradient changes area with tolerance, avoiding a trivially flat mask.
+    await page.locator('#recolorScope').selectOption('global'); await ready(page);
+    const rect=await slider.boundingBox();
+    await page.evaluate(()=> {
+      const s=__paint.state;
+      window.dragTrace=[]; window.samplingDrag=true;
+      const tick=()=>{
+        const r=s.recolor, c=document.querySelector('#view'), b=c.getBoundingClientRect();
+        const ctx=c.getContext('2d'), pixels=[];
+        for(let x=104;x<=528;x+=8) {
+          const p=ctx.getImageData((s.panX+(x+.5)*s.zoom)*c.width/b.width,(s.panY+145.5*s.zoom)*c.height/b.height,1,1).data;
+          pixels.push(p[0],p[1],p[2]);
+        }
+        window.dragTrace.push({count:r.count,colors:pixels.join(),overlay:__paint.recolor.state().overlayVisible,
+          preview:r.previewOn,unsafe:r.maskPending&&!document.querySelector('#recolorApplyBtnBar').disabled});
+        if(window.samplingDrag)requestAnimationFrame(tick);
+      }; requestAnimationFrame(tick);
+    });
+    const start=rect.x+8,end=rect.x+rect.width*.61,y=rect.y+rect.height/2;
+    await page.mouse.move(start,y); await page.mouse.down();
+    for(let i=1;i<=80;i++) {
+      await page.mouse.move(start+(end-start)*i/80,y);
+      await page.waitForTimeout(12);
+    }
+    const held=await page.evaluate(()=>{window.samplingDrag=false;return window.dragTrace;});
+    await page.mouse.up(); await ready(page);
+    assert.ok(new Set(held.filter(f=>f.overlay).map(f=>f.count)).size>=2,'distinct masks visible before releasing the slider');
+    assert.ok(new Set(held.filter(f=>f.overlay).map(f=>f.colors)).size>=2,'actual blue display pixels change during the drag');
+    assert.ok(held.every(f=>f.overlay && !f.preview && !f.unsafe),'blue mask stays visible; stale selections cannot be applied');
+    const final=await page.evaluate(()=>ProjectPersistence.encodeBytes(__paint.state.recolor.weights));
+    await page.evaluate(()=>__paint.recolor.setTolerance(__paint.state.recolor.tolerance));
+    assert.equal(await page.evaluate(()=>ProjectPersistence.encodeBytes(__paint.state.recolor.weights)),final,'last visible mask equals an independent rebuild at the final slider value');
+    await range(page,'recolorTolerance',53); await ready(page);
+    await page.locator('#recolorScope').selectOption('local'); await ready(page);
+    const preview=await trial(page,258,145);
+    await range(page,'recolorFilterExposure',-15);
+    await settle(page);
+    assert.equal((await frames(page,258,145)).trial,null,'changing exposure returns to the mask');
+    const fresh=await trial(page,258,145);
+    assert.notDeepEqual(fresh,preview);
+    await range(page,'recolorTolerance',54); await ready(page);
+    assert.equal((await frames(page,258,145)).trial,null,'dragging tolerance never resumes a trial');
+    await range(page,'recolorTolerance',53); await ready(page);
+    await trial(page,258,145);
+    await page.locator('#paintLibraryRecents [data-paint-code="H58"]').click();
+    assert.equal((await frames(page,258,145)).trial,null,'choosing another paint returns to the mask');
+    await page.locator('#paintLibraryRecents [data-paint-code="C2"]').click();
+    await trial(page,258,145);
+    await apply(page);
+    assert.deepEqual((await frames(page,258,145)).paint,fresh);
+    await clickAt(page,250,366); await ready(page);
+    const next=await frames(page,255,370);
+    assert.ok(next.overlay); assert.equal(next.trial,null); assert.deepEqual(next.paint,next.source);
+    assert.deepEqual(await page.evaluate(()=>[__paint.state.paintLibraryCode,__paint.state.recolor.tolerance,__paint.state.recolor.filterExposure]),['C2',53,-15]);
+    const erase=page.locator('#recolorSelectEraser'), brush=page.locator('#recolorSelectBrush');
+    const weight=()=>page.evaluate(()=>__paint.state.recolor.weights[366*__paint.state.W+250]);
+    await erase.click(); await page.locator('#recolorRepairEdge').uncheck(); await range(page,'recolorRepairDiameter',1);
+    const old=await weight(); await clickAt(page,250,366); assert.equal(await weight(),0);
+    await hotkey(page,'Control+z'); assert.equal(await weight(),old);
+    await clickAt(page,250,366); assert.equal(await weight(),0);
+    assert.equal((await frames(page,255,370)).trial,null);
+    await trial(page,255,370); await apply(page);
+    assert.equal(await erase.getAttribute('aria-pressed'),'true');
+    await downloadMatchesPaint(page);
+    await hotkey(page,'Control+z');
+    await page.waitForFunction(()=>__paint.state.history.length===1);
+    assert.deepEqual((await frames(page,255,370)).paint,next.source);
+    await page.locator('#recolorModePick').click();
+    await clickAt(page,250,366); await ready(page); await brush.click();
+    await clickAt(page,248,327); await apply(page);
+    assert.equal(await brush.getAttribute('aria-pressed'),'true');
+    await clickAt(page,264,321);
+    await ready(page); assert.ok(await page.evaluate(()=>__paint.state.recolor.count<=4),'armed 1 px pen begins a new brush selection');
+    assert.equal((await frames(page,264,321)).trial,null);
+    await neighbor(page,0);
+    await neighbor(page,4);
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({file:'synthetic',heldFrames:held.length,displayedMasks:new Set(held.map(f=>f.count)).size,previewBeforeCommand:false,pngDifferences:0}));
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1;});
